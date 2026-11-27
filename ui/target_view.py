@@ -1,201 +1,253 @@
+# Dosya: ui/target_view.py
 import customtkinter as ctk
-
-from config import DB_PATH
-from db.repositories.target_repository import create_target, delete_target
-from engine.target_analyzer import analyze_targets
-from sync.target_sync import sync_targets_from_url
+from data.target_metrics import compute_avg_distances
 from themes.theme import (
-    ACCENT_AMBER,
     ACCENT_BLUE,
-    ACCENT_GREEN,
-    ACCENT_RED,
     BORDER_DARK,
     CARD_DARK,
+    PANEL_DARK,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
+from data.yks_catalog import YksCatalog, YksProgram
 
 
 class TargetView(ctk.CTkFrame):
-    def __init__(self, master: ctk.CTkBaseClass, app: object) -> None:
-        super().__init__(master, fg_color="transparent")
-        self.app = app
 
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+  def __init__(self, master, app=None, **kwargs) -> None:
+    super().__init__(master, fg_color="transparent", **kwargs)
+    self.app = app
+    self.catalog = YksCatalog("data/yks_data.json")
+    self.selected_targets: list[YksProgram] = []
+    self._option_map: dict[str, YksProgram] = {}
 
-        ctk.CTkLabel(
-            self,
-            text="HEDEF ANALİZİ & OPSİYONEL SENKRONİZASYON",
-            font=ctk.CTkFont(size=20, weight="bold"),
-            text_color=TEXT_PRIMARY,
-        ).grid(row=0, column=0, padx=18, pady=(16, 4), sticky="w")
+    self.grid_columnconfigure(0, weight=1)
+    self.grid_rowconfigure(2, weight=1)
 
-        ctk.CTkLabel(
-            self,
-            text="Not: Durumlar (Safe / Borderline / Far) mevcut deneme neti ile hedef net arasındaki farka dayalı göstergelerdir; kesin yerleştirme tahmini değildir.",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_SECONDARY,
-        ).grid(row=1, column=0, padx=18, pady=(0, 8), sticky="w")
+    self._build_header()
+    self._build_search_panel()
+    self._build_list_panel()
 
-        # Yeni hedef ekleme + opsiyonel URL senkronizasyonu
-        form_card = ctk.CTkFrame(
-            self,
-            fg_color=CARD_DARK,
-            corner_radius=10,
-            border_width=1,
-            border_color=BORDER_DARK,
-        )
-        form_card.grid(row=2, column=0, padx=18, pady=(0, 10), sticky="ew")
-        form_card.grid_columnconfigure(1, weight=1)
+    self._on_search_changed()
+    self.refresh()
 
-        self.exam_type_var = ctk.StringVar(value="TYT")
-        ctk.CTkOptionMenu(form_card, values=["TYT", "AYT"], variable=self.exam_type_var, width=90).grid(
-            row=0, column=0, padx=(12, 6), pady=(10, 6)
-        )
+  def _fetch_averages(self) -> tuple[float, float]:
+    """Avg5 ve Avg10 değerlerini mevcut uygulama/view yapısından alır."""
+    avg5 = 0.0
+    avg10 = 0.0
 
-        self.program_entry = ctk.CTkEntry(
-            form_card, placeholder_text="Üniversite / Bölüm Hedefi (Örn: ODTÜ Bilgisayar Müh.)"
-        )
-        self.program_entry.grid(row=0, column=1, padx=6, pady=(10, 6), sticky="ew")
+    if self.app is not None and hasattr(self.app, "_frames"):
+      topic_view = self.app._frames.get("topic")
+      if topic_view is not None:
+        for attr in ("avg5", "current_avg5", "avg5_score"):
+          if hasattr(topic_view, attr):
+            val = getattr(topic_view, attr)
+            avg5 = float(val() if callable(val) else (val or 0.0))
+            break
+        for attr in ("avg10", "current_avg10", "avg10_score"):
+          if hasattr(topic_view, attr):
+            val = getattr(topic_view, attr)
+            avg10 = float(val() if callable(val) else (val or 0.0))
+            break
 
-        self.net_entry = ctk.CTkEntry(form_card, width=90, placeholder_text="Hedef Net")
-        self.net_entry.grid(row=0, column=2, padx=6, pady=(10, 6))
+    return avg5, avg10
 
-        ctk.CTkButton(
-            form_card,
-            text="Hedef Ekle",
-            width=100,
-            fg_color=ACCENT_GREEN,
-            text_color="#06160C",
-            hover_color="#16A34A",
-            command=self._add_target,
-        ).grid(row=0, column=3, padx=(6, 12), pady=(10, 6))
+  def _build_header(self) -> None:
+    header = ctk.CTkFrame(self, fg_color="transparent")
+    header.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 8))
+    header.grid_columnconfigure(0, weight=1)
 
-        self.sync_url_entry = ctk.CTkEntry(
-            form_card, placeholder_text="Opsiyonel JSON Hedef URL'si (İnternet yoksa yerel veri korunur)"
-        )
-        self.sync_url_entry.grid(row=1, column=0, columnspan=3, padx=(12, 6), pady=(0, 10), sticky="ew")
+    title = ctk.CTkLabel(
+        header,
+        text="HEDEF ANALİZİ & AVG 5 / AVG 10 UZAKLIK",
+        font=ctk.CTkFont(size=20, weight="bold"),
+        text_color=TEXT_PRIMARY,
+        anchor="w",
+    )
+    title.grid(row=0, column=0, sticky="w")
 
-        ctk.CTkButton(
-            form_card,
-            text="Senkronize Et",
-            width=100,
-            fg_color=ACCENT_BLUE,
-            text_color="#06101C",
-            hover_color="#0284C7",
-            command=self._sync_targets,
-        ).grid(row=1, column=3, padx=(6, 12), pady=(0, 10))
+    subtitle = ctk.CTkLabel(
+        header,
+        text=(
+            "data/yks_data.json üzerinden arama yap (ör. istanbul); hedeflerin"
+            " Avg 5 ve Avg 10 ortalamalarına uzaklığını gör."
+        ),
+        font=ctk.CTkFont(size=12),
+        text_color=TEXT_SECONDARY,
+        anchor="w",
+    )
+    subtitle.grid(row=1, column=0, sticky="w", pady=(2, 0))
 
-        self.status_lbl = ctk.CTkLabel(
-            self, text="", font=ctk.CTkFont(size=12), text_color=TEXT_SECONDARY
-        )
-        self.status_lbl.grid(row=3, column=0, padx=18, pady=(0, 4), sticky="nw")
+  def _build_search_panel(self) -> None:
+    box = ctk.CTkFrame(
+        self,
+        fg_color=CARD_DARK,
+        border_width=1,
+        border_color=BORDER_DARK,
+        corner_radius=10,
+    )
+    box.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 12))
+    box.grid_columnconfigure(0, weight=1)
 
-        self.target_list = ctk.CTkScrollableFrame(
-            self,
-            fg_color=CARD_DARK,
-            corner_radius=10,
-            border_width=1,
-            border_color=BORDER_DARK,
-        )
-        self.target_list.grid(row=3, column=0, padx=18, pady=(24, 18), sticky="nsew")
-        self.target_list.grid_columnconfigure(0, weight=1)
+    top_row = ctk.CTkFrame(box, fg_color="transparent")
+    top_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+    top_row.grid_columnconfigure(0, weight=1)
 
-    @staticmethod
-    def _status_color(status: str) -> str:
-        if status == "Safe":
-            return ACCENT_GREEN
-        if status == "Borderline":
-            return ACCENT_AMBER
-        return ACCENT_RED
+    self.search_entry = ctk.CTkEntry(
+        top_row,
+        placeholder_text="Üniversite / Bölüm ara (ör. istanbul)...",
+        height=36,
+    )
+    self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+    self.search_entry.bind("<KeyRelease>", self._on_search_changed)
 
-    def _add_target(self) -> None:
-        program = self.program_entry.get().strip()
-        net_raw = self.net_entry.get().strip().replace(",", ".")
-        if not program or not net_raw:
-            self.status_lbl.configure(text="Program adı ve hedef net girilmelidir.", text_color=ACCENT_RED)
-            return
+    self.add_button = ctk.CTkButton(
+        top_row,
+        text="Hedef Ekle",
+        height=36,
+        width=120,
+        fg_color=ACCENT_BLUE,
+        command=self._on_add_target,
+    )
+    self.add_button.grid(row=0, column=1)
 
-        try:
-            target_net = float(net_raw)
-            create_target(
-                exam_type=self.exam_type_var.get(),
-                program_name=program,
-                target_net=target_net,
-                source="local",
-                db_path=DB_PATH,
-            )
-            self.program_entry.delete(0, "end")
-            self.net_entry.delete(0, "end")
-            self.status_lbl.configure(text="Hedef eklendi.", text_color=ACCENT_GREEN)
-            self.refresh()
-        except Exception as exc:
-            self.status_lbl.configure(text=f"Hata: {exc}", text_color=ACCENT_RED)
+    bottom_row = ctk.CTkFrame(box, fg_color="transparent")
+    bottom_row.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+    bottom_row.grid_columnconfigure(0, weight=1)
 
-    def _sync_targets(self) -> None:
-        url = self.sync_url_entry.get().strip()
-        if not url:
-            self.status_lbl.configure(
-                text="Senkronizasyon için bir JSON URL'si girin; çevrimdışı modda yerel hedefler kullanılır.",
-                text_color=ACCENT_AMBER,
-            )
-            return
+    self.program_selector = ctk.CTkOptionMenu(
+        bottom_row,
+        values=["Eşleşen kayıt bulunamadı"],
+        height=34,
+    )
+    self.program_selector.grid(row=0, column=0, sticky="ew", padx=(0, 10))
 
-        res = sync_targets_from_url(url=url, db_path=DB_PATH)
-        color = ACCENT_GREEN if res.get("synced") else ACCENT_AMBER
-        self.status_lbl.configure(text=str(res.get("message", "")), text_color=color)
-        self.refresh()
+    self.result_count_lbl = ctk.CTkLabel(
+        bottom_row,
+        text="0 sonuç",
+        text_color=TEXT_SECONDARY,
+        font=ctk.CTkFont(size=12),
+    )
+    self.result_count_lbl.grid(row=0, column=1)
 
-    def _remove_target(self, target_id: int) -> None:
-        delete_target(target_id, db_path=DB_PATH)
-        self.refresh()
+  def _build_list_panel(self) -> None:
+    self.scroll_list = ctk.CTkScrollableFrame(
+        self,
+        fg_color=PANEL_DARK,
+        border_width=1,
+        border_color=BORDER_DARK,
+        corner_radius=10,
+    )
+    self.scroll_list.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 18))
+    self.scroll_list.grid_columnconfigure(0, weight=1)
 
-    def refresh(self) -> None:
-        for child in self.target_list.winfo_children():
-            child.destroy()
+  def _on_search_changed(self, _event=None) -> None:
+    matches = self.catalog.search(self.search_entry.get(), limit=20)
+    self._option_map.clear()
+    labels: list[str] = []
 
-        comparisons = analyze_targets(db_path=DB_PATH)
-        if not comparisons:
-            ctk.CTkLabel(
-                self.target_list,
-                text="Henüz hedef kaydı bulunmuyor.",
-                text_color=TEXT_SECONDARY,
-            ).grid(row=0, column=0, padx=14, pady=14, sticky="w")
-            return
+    for prog in matches:
+      label = (
+          f"{prog.uni_bolum_label} | Min: {prog.en_kucuk_puan:.2f} | Avg:"
+          f" {prog.avg_puan:.2f} (#{prog.program_kodu})"
+      )
+      self._option_map[label] = prog
+      labels.append(label)
 
-        for idx, item in enumerate(comparisons):
-            row = ctk.CTkFrame(
-                self.target_list,
-                fg_color="#101726",
-                corner_radius=8,
-                border_width=1,
-                border_color=BORDER_DARK,
-            )
-            row.grid(row=idx, column=0, padx=8, pady=4, sticky="ew")
-            row.grid_columnconfigure(0, weight=1)
+    if not labels:
+      labels = ["Eşleşen kayıt bulunamadı"]
 
-            diff_str = f"+{item.net_difference:.2f}" if item.net_difference >= 0 else f"{item.net_difference:.2f}"
-            ctk.CTkLabel(
-                row,
-                text=f"[{item.exam_type}] {item.program_name}  —  Mevcut: {item.current_net:.2f} | Hedef: {item.target_net:.2f} (Fark: {diff_str})",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color=TEXT_PRIMARY,
-            ).grid(row=0, column=0, padx=12, pady=8, sticky="w")
+    self.program_selector.configure(values=labels)
+    self.program_selector.set(labels[0])
+    self.result_count_lbl.configure(text=f"{len(matches)} sonuç")
 
-            ctk.CTkLabel(
-                row,
-                text=item.status,
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color=self._status_color(item.status),
-            ).grid(row=0, column=1, padx=8, pady=8)
+  def _on_add_target(self) -> None:
+    prog = self._option_map.get(self.program_selector.get())
+    if prog is None:
+      return
+    if any(p.program_kodu == prog.program_kodu for p in self.selected_targets):
+      return
+    self.selected_targets.append(prog)
+    self.refresh()
 
-            ctk.CTkButton(
-                row,
-                text="Sil",
-                width=54,
-                height=26,
-                fg_color="#3B161A",
-                hover_color=ACCENT_RED,
-                command=lambda tid=item.target_id: self._remove_target(tid),
-            ).grid(row=0, column=2, padx=(4, 12), pady=8)
+  def _on_remove_target(self, program_kodu: int) -> None:
+    self.selected_targets = [
+        p for p in self.selected_targets if p.program_kodu != program_kodu
+    ]
+    self.refresh()
+
+  def refresh(self) -> None:
+    for child in self.scroll_list.winfo_children():
+      child.destroy()
+
+    avg5, avg10 = self._fetch_averages()
+
+    if not self.selected_targets:
+      empty_lbl = ctk.CTkLabel(
+          self.scroll_list,
+          text=(
+              "Henüz hedef eklenmedi. Arama kutusuna 'istanbul' gibi bir ifade"
+              " yazıp program seçerek ekleyebilirsin."
+          ),
+          text_color=TEXT_SECONDARY,
+          font=ctk.CTkFont(size=13),
+      )
+      empty_lbl.grid(row=0, column=0, pady=28)
+      return
+
+    for idx, prog in enumerate(self.selected_targets):
+      dist = compute_avg_distances(
+          target_puan=prog.en_kucuk_puan,
+          avg5=avg5,
+          avg10=avg10,
+      )
+
+      card = ctk.CTkFrame(
+          self.scroll_list,
+          fg_color=CARD_DARK,
+          border_width=1,
+          border_color=BORDER_DARK,
+          corner_radius=8,
+      )
+      card.grid(row=idx, column=0, sticky="ew", padx=6, pady=6)
+      card.grid_columnconfigure(0, weight=1)
+
+      top = ctk.CTkFrame(card, fg_color="transparent")
+      top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+      top.grid_columnconfigure(0, weight=1)
+
+      ctk.CTkLabel(
+          top,
+          text=(
+              f"{prog.uni_bolum_label}  —  Hedef Puan:"
+              f" {prog.en_kucuk_puan:.2f}"
+          ),
+          font=ctk.CTkFont(size=13, weight="bold"),
+          text_color=TEXT_PRIMARY,
+          anchor="w",
+      ).grid(row=0, column=0, sticky="w")
+
+      ctk.CTkButton(
+          top,
+          text="Sil",
+          width=56,
+          height=26,
+          command=lambda pk=prog.program_kodu: self._on_remove_target(pk),
+      ).grid(row=0, column=1, padx=(8, 0))
+
+      bottom = ctk.CTkFrame(card, fg_color="transparent")
+      bottom.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+      ctk.CTkLabel(
+          bottom,
+          text=f"AVG 5 ({avg5:.2f}): {dist.text_avg5}",
+          font=ctk.CTkFont(size=12, weight="bold"),
+          text_color="#4ADE80" if dist.diff_avg5 >= 0 else "#F87171",
+      ).grid(row=0, column=0, padx=(0, 24), sticky="w")
+
+      ctk.CTkLabel(
+          bottom,
+          text=f"AVG 10 ({avg10:.2f}): {dist.text_avg10}",
+          font=ctk.CTkFont(size=12, weight="bold"),
+          text_color="#4ADE80" if dist.diff_avg10 >= 0 else "#F87171",
+      ).grid(row=0, column=1, sticky="w")

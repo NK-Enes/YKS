@@ -16,6 +16,17 @@ from themes.theme import (
     apply_theme,
 )
 
+# Dosya: main.py (bootstrap_app içinde)
+from pathlib import Path
+
+
+def bootstrap_app() -> None:
+  initialize_database(DB_PATH)
+  seed_topics(db_path=DB_PATH)
+  generate_daily_quests(quest_date=date.today().isoformat(), db_path=DB_PATH)
+  if not Path("data/yks_data.json").exists():
+    print("Uyarı: data/yks_data.json bulunamadı.")
+
 
 class YKSHunterApp(ctk.CTk):
     def __init__(self, today_str: str | None = None) -> None:
