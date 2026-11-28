@@ -1,118 +1,247 @@
+# Dosya: ui/hunter_view.py
 import customtkinter as ctk
-
-from config import DB_PATH, RANK_THRESHOLDS
-from db.repositories.hunter_repository import get_hunter_status, list_xp_transactions
-from engine.hunter_engine import calculate_level_from_total_xp
+from config import DB_PATH
+from engine.hunter_rank_engine import (
+    add_custom_study_log,
+    evaluate_hunter_rank_view,
+)
 from themes.theme import (
     ACCENT_BLUE,
-    ACCENT_PURPLE,
     BORDER_DARK,
     CARD_DARK,
+    PANEL_DARK,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
 
 
 class HunterView(ctk.CTkFrame):
-    def __init__(self, master: ctk.CTkBaseClass, app: object) -> None:
-        super().__init__(master, fg_color="transparent")
-        self.app = app
 
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+  def __init__(self, master, app=None, **kwargs) -> None:
+    super().__init__(master, fg_color="transparent", **kwargs)
+    self.app = app
 
-        ctk.CTkLabel(
-            self,
-            text="HUNTER PROFILE — RÜTBE & XP İLERLEMESİ",
-            font=ctk.CTkFont(size=20, weight="bold"),
-            text_color=TEXT_PRIMARY,
-        ).grid(row=0, column=0, padx=18, pady=(16, 8), sticky="w")
+    self.grid_columnconfigure(0, weight=1)
+    self.grid_rowconfigure(1, weight=1)
 
-        status_card = ctk.CTkFrame(
-            self,
-            fg_color=CARD_DARK,
-            corner_radius=10,
-            border_width=1,
-            border_color=BORDER_DARK,
-        )
-        status_card.grid(row=1, column=0, padx=18, pady=(0, 10), sticky="ew")
-        status_card.grid_columnconfigure(0, weight=1)
+    self._build_top_rank_card()
+    self._build_bottom_split_panels()
+    self.refresh()
 
-        self.rank_lbl = ctk.CTkLabel(
-            status_card,
-            text="RÜTBE E  |  SEVİYE 1",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=ACCENT_PURPLE,
-        )
-        self.rank_lbl.grid(row=0, column=0, padx=16, pady=(12, 4), sticky="w")
+  def _build_top_rank_card(self) -> None:
+    top_card = ctk.CTkFrame(
+        self,
+        fg_color=CARD_DARK,
+        border_width=1,
+        border_color=BORDER_DARK,
+        corner_radius=10,
+    )
+    top_card.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 12))
+    # Sütun 0: Rütbe başlığı | Sütun 1: İlerleme Barı | Sütun 2: TYT/AYT Net Sınırı + Kilit
+    top_card.grid_columnconfigure(0, weight=0)
+    top_card.grid_columnconfigure(1, weight=1)
+    top_card.grid_columnconfigure(2, weight=0)
 
-        self.xp_lbl = ctk.CTkLabel(
-            status_card,
-            text="XP: 0 / 100 (Toplam XP: 0)",
-            font=ctk.CTkFont(size=13),
-            text_color=TEXT_PRIMARY,
-        )
-        self.xp_lbl.grid(row=1, column=0, padx=16, pady=(0, 6), sticky="w")
+    self.rank_label = ctk.CTkLabel(
+        top_card,
+        text="RÜTBE E",
+        font=ctk.CTkFont(size=18, weight="bold"),
+        text_color="#A855F7",
+    )
+    self.rank_label.grid(row=0, column=0, padx=(16, 14), pady=18, sticky="w")
 
-        self.progress_bar = ctk.CTkProgressBar(status_card, progress_color=ACCENT_PURPLE)
-        self.progress_bar.set(0.0)
-        self.progress_bar.grid(row=2, column=0, padx=16, pady=(0, 8), sticky="ew")
+    self.progress_bar = ctk.CTkProgressBar(top_card, height=16)
+    self.progress_bar.grid(
+        row=0, column=1, padx=(0, 14), pady=18, sticky="ew"
+    )
+    self.progress_bar.set(0.0)
 
-        thresholds_text = "Rütbe Eşikleri: " + ", ".join(
-            f"{r} (Lv.{lo}+)" if hi is None else f"{r} (Lv.{lo}-{hi})"
-            for r, lo, hi in RANK_THRESHOLDS
-        )
-        ctk.CTkLabel(
-            status_card,
-            text=thresholds_text,
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_SECONDARY,
-        ).grid(row=3, column=0, padx=16, pady=(0, 12), sticky="w")
+    gate_box = ctk.CTkFrame(top_card, fg_color="transparent")
+    gate_box.grid(row=0, column=2, padx=(0, 16), pady=18, sticky="e")
 
-        tx_card = ctk.CTkFrame(
-            self,
-            fg_color=CARD_DARK,
-            corner_radius=10,
-            border_width=1,
-            border_color=BORDER_DARK,
-        )
-        tx_card.grid(row=2, column=0, padx=18, pady=(0, 18), sticky="nsew")
-        tx_card.grid_columnconfigure(0, weight=1)
+    self.req_nets_label = ctk.CTkLabel(
+        gate_box,
+        text="TYT: 50.0  |  AYT: 15.0",
+        font=ctk.CTkFont(size=13, weight="bold"),
+        text_color=TEXT_PRIMARY,
+    )
+    self.req_nets_label.grid(row=0, column=0, padx=(0, 8))
 
-        ctk.CTkLabel(
-            tx_card,
-            text="SON XP İŞLEMLERİ",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=ACCENT_BLUE,
-        ).grid(row=0, column=0, padx=16, pady=(12, 6), sticky="w")
+    self.lock_icon_label = ctk.CTkLabel(
+        gate_box,
+        text="🔒",
+        font=ctk.CTkFont(size=18),
+    )
+    self.lock_icon_label.grid(row=0, column=1)
 
-        self.tx_body = ctk.CTkLabel(
-            tx_card,
-            text="Henüz XP işlemi kaydı bulunmuyor.",
-            justify="left",
-            anchor="nw",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_PRIMARY,
-        )
-        self.tx_body.grid(row=1, column=0, padx=16, pady=(0, 12), sticky="nsew")
+  def _build_bottom_split_panels(self) -> None:
+    bottom_container = ctk.CTkFrame(self, fg_color="transparent")
+    bottom_container.grid(
+        row=1, column=0, sticky="nsew", padx=20, pady=(0, 18)
+    )
+    bottom_container.grid_columnconfigure(0, weight=1)
+    bottom_container.grid_columnconfigure(1, weight=1)
+    bottom_container.grid_rowconfigure(0, weight=1)
 
-    def refresh(self) -> None:
-        status = get_hunter_status(DB_PATH)
-        total_xp = int(status["total_xp"])
-        level, cur_xp, needed_xp = calculate_level_from_total_xp(total_xp)
-        rank = str(status["rank"])
+    # 1. Parça (Sol): Güncel durumu nereyi kazanır (şimdilik boş bırakıldı)
+    left_panel = ctk.CTkFrame(
+        bottom_container,
+        fg_color=PANEL_DARK,
+        border_width=1,
+        border_color=BORDER_DARK,
+        corner_radius=10,
+    )
+    left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+    left_panel.grid_columnconfigure(0, weight=1)
+    left_panel.grid_rowconfigure(1, weight=1)
 
-        self.rank_lbl.configure(text=f"RÜTBE {rank}  |  SEVİYE {level}")
-        self.xp_lbl.configure(text=f"Seviye İlerlemesi: {cur_xp} / {needed_xp} XP   |   Toplam XP: {total_xp}")
-        ratio = min(1.0, max(0.0, cur_xp / needed_xp)) if needed_xp > 0 else 0.0
-        self.progress_bar.set(ratio)
+    ctk.CTkLabel(
+        left_panel,
+        text="GÜNCEL DURUM — NEREYİ KAZANIR",
+        font=ctk.CTkFont(size=14, weight="bold"),
+        text_color=TEXT_PRIMARY,
+        anchor="w",
+    ).grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 6))
 
-        tx_rows = list_xp_transactions(limit=12, db_path=DB_PATH)
-        if not tx_rows:
-            self.tx_body.configure(text="Henüz XP işlemi kaydı bulunmuyor.")
-        else:
-            lines = [
-                f"• Görev #{tx['quest_id']}  →  +{tx['amount']} XP  ({str(tx['created_at'])[:19]})"
-                for tx in tx_rows
-            ]
-            self.tx_body.configure(text="\n".join(lines))
+    ctk.CTkLabel(
+        left_panel,
+        text="",
+        text_color=TEXT_SECONDARY,
+    ).grid(row=1, column=0, sticky="nsew", padx=14, pady=14)
+
+    # 2. Parça (Sağ): Kendi çalışmalarını girmesi ("30 dk MAT konu çalıştım" vb.)
+    right_panel = ctk.CTkFrame(
+        bottom_container,
+        fg_color=PANEL_DARK,
+        border_width=1,
+        border_color=BORDER_DARK,
+        corner_radius=10,
+    )
+    right_panel.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+    right_panel.grid_columnconfigure(0, weight=1)
+    right_panel.grid_rowconfigure(3, weight=1)
+
+    ctk.CTkLabel(
+        right_panel,
+        text="KENDİ ÇALIŞMA GİRİŞİ",
+        font=ctk.CTkFont(size=14, weight="bold"),
+        text_color=TEXT_PRIMARY,
+        anchor="w",
+    ).grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 8))
+
+    form_row = ctk.CTkFrame(right_panel, fg_color="transparent")
+    form_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+    form_row.grid_columnconfigure(2, weight=1)
+
+    self.minutes_entry = ctk.CTkEntry(
+        form_row,
+        placeholder_text="Dk (ör. 30)",
+        width=85,
+        height=34,
+    )
+    self.minutes_entry.grid(row=0, column=0, padx=(0, 8))
+
+    self.subject_menu = ctk.CTkOptionMenu(
+        form_row,
+        values=["MAT", "TYT", "AYT", "FİZİK", "KİMYA", "BİYOLOJİ", "TÜRKÇE"],
+        width=105,
+        height=34,
+    )
+    self.subject_menu.grid(row=0, column=1, padx=(0, 8))
+
+    self.note_entry = ctk.CTkEntry(
+        form_row,
+        placeholder_text="ör. 30 dk MAT konu çalıştım",
+        height=34,
+    )
+    self.note_entry.grid(row=0, column=2, sticky="ew")
+
+    btn_row = ctk.CTkFrame(right_panel, fg_color="transparent")
+    btn_row.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 10))
+    btn_row.grid_columnconfigure(0, weight=1)
+
+    self.study_feedback_lbl = ctk.CTkLabel(
+        btn_row,
+        text="",
+        font=ctk.CTkFont(size=12),
+        text_color="#4ADE80",
+        anchor="w",
+    )
+    self.study_feedback_lbl.grid(row=0, column=0, sticky="w")
+
+    ctk.CTkButton(
+        btn_row,
+        text="Çalışma Ekle",
+        width=120,
+        height=34,
+        fg_color=ACCENT_BLUE,
+        command=self._on_add_study,
+    ).grid(row=0, column=1)
+
+    self.study_history_box = ctk.CTkTextbox(
+        right_panel,
+        fg_color=CARD_DARK,
+        text_color=TEXT_SECONDARY,
+        font=ctk.CTkFont(size=12),
+        state="disabled",
+    )
+    self.study_history_box.grid(
+        row=3, column=0, sticky="nsew", padx=14, pady=(0, 14)
+    )
+
+  def _on_add_study(self) -> None:
+    raw_min = self.minutes_entry.get().strip()
+    note_text = self.note_entry.get().strip()
+
+    # Kullanıcı "30 dk MAT konu çalıştım" yazıp süre kutusunu boş bırakırsa metinden sayıyı yakala
+    minutes_val = 0
+    if raw_min.isdigit():
+      minutes_val = int(raw_min)
+    else:
+      for token in note_text.replace(",", " ").split():
+        if token.isdigit():
+          minutes_val = int(token)
+          break
+
+    if minutes_val <= 0:
+      minutes_val = 30
+
+    subj = self.subject_menu.get()
+    final_note = note_text or f"{minutes_val} dk {subj} çalışıldı"
+
+    xp_added = add_custom_study_log(
+        minutes=minutes_val,
+        subject=subj,
+        note=final_note,
+        db_path=DB_PATH,
+    )
+
+    self.minutes_entry.delete(0, "end")
+    self.note_entry.delete(0, "end")
+    self.study_feedback_lbl.configure(
+        text=f"Kaydedildi: +{xp_added:.0f} XP eklendi."
+    )
+    self.refresh()
+
+  def refresh(self) -> None:
+    state = evaluate_hunter_rank_view(db_path=DB_PATH)
+
+    self.rank_label.configure(text=state.current_tier.title)
+    self.progress_bar.set(state.bar_ratio)
+
+    self.req_nets_label.configure(
+        text=(
+            f"TYT: {state.required_tyt_net:.0f}  |  AYT:"
+            f" {state.required_ayt_net:.0f}"
+        ),
+        text_color="#4ADE80" if state.unlocked else TEXT_PRIMARY,
+    )
+    self.lock_icon_label.configure(text="🔓" if state.unlocked else "🔒")
+
+    self.study_history_box.configure(state="normal")
+    self.study_history_box.delete("1.0", "end")
+    if state.recent_study_entries:
+      self.study_history_box.insert(
+          "1.0", "\n".join(state.recent_study_entries)
+      )
+    self.study_history_box.configure(state="disabled")
