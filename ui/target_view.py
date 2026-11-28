@@ -1,6 +1,12 @@
 # Dosya: ui/target_view.py
 import customtkinter as ctk
 from data.target_metrics import compute_avg_distances
+from config import DB_PATH
+from db.repositories.target_repository import (
+    delete_target_program,
+    load_saved_target_programs,
+    save_target_program,
+)
 from themes.theme import (
     ACCENT_BLUE,
     BORDER_DARK,
@@ -15,21 +21,23 @@ from data.yks_catalog import YksCatalog, YksProgram
 class TargetView(ctk.CTkFrame):
 
   def __init__(self, master, app=None, **kwargs) -> None:
-    super().__init__(master, fg_color="transparent", **kwargs)
-    self.app = app
-    self.catalog = YksCatalog("data/yks_data.json")
-    self.selected_targets: list[YksProgram] = []
-    self._option_map: dict[str, YksProgram] = {}
+      super().__init__(master, fg_color="transparent", **kwargs)
+      self.app = app
+      self.catalog = YksCatalog("data/yks_data.json")
+      self.selected_targets: list[YksProgram] = load_saved_target_programs(
+          self.catalog, db_path=DB_PATH
+      )
+      self._option_map: dict[str, YksProgram] = {}
 
-    self.grid_columnconfigure(0, weight=1)
-    self.grid_rowconfigure(2, weight=1)
+      self.grid_columnconfigure(0, weight=1)
+      self.grid_rowconfigure(2, weight=1)
 
-    self._build_header()
-    self._build_search_panel()
-    self._build_list_panel()
+      self._build_header()
+      self._build_search_panel()
+      self._build_list_panel()
 
-    self._on_search_changed()
-    self.refresh()
+      self._on_search_changed()
+      self.refresh()
 
   def _fetch_averages(self) -> tuple[float, float]:
     """Avg5 ve Avg10 değerlerini mevcut uygulama/view yapısından alır."""
@@ -162,19 +170,28 @@ class TargetView(ctk.CTkFrame):
     self.result_count_lbl.configure(text=f"{len(matches)} sonuç")
 
   def _on_add_target(self) -> None:
-    prog = self._option_map.get(self.program_selector.get())
-    if prog is None:
-      return
-    if any(p.program_kodu == prog.program_kodu for p in self.selected_targets):
-      return
-    self.selected_targets.append(prog)
-    self.refresh()
+      prog = self._option_map.get(self.program_selector.get())
+      if prog is None:
+          return
+      if any(
+              p.program_kodu == prog.program_kodu
+              and p.uni_bolum_label == prog.uni_bolum_label
+              for p in self.selected_targets
+      ):
+          return
 
-  def _on_remove_target(self, program_kodu: int) -> None:
-    self.selected_targets = [
-        p for p in self.selected_targets if p.program_kodu != program_kodu
-    ]
-    self.refresh()
+      save_target_program(prog, db_path=DB_PATH)
+      self.selected_targets = load_saved_target_programs(
+          self.catalog, db_path=DB_PATH
+      )
+      self.refresh()
+
+  def _on_remove_target(self, target: YksProgram) -> None:
+      delete_target_program(target, db_path=DB_PATH)
+      self.selected_targets = load_saved_target_programs(
+          self.catalog, db_path=DB_PATH
+      )
+      self.refresh()
 
   def refresh(self) -> None:
     for child in self.scroll_list.winfo_children():
@@ -212,31 +229,45 @@ class TargetView(ctk.CTkFrame):
       card.grid(row=idx, column=0, sticky="ew", padx=6, pady=6)
       card.grid_columnconfigure(0, weight=1)
 
+      # 1. Satır: Üniversite adı (bir punto büyük) + Sil butonu
       top = ctk.CTkFrame(card, fg_color="transparent")
-      top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+      top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
       top.grid_columnconfigure(0, weight=1)
 
+      uni_title = prog.universite_adi or prog.uni_bolum_label
       ctk.CTkLabel(
           top,
-          text=(
-              f"{prog.uni_bolum_label}  —  Hedef Puan:"
-              f" {prog.en_kucuk_puan:.2f}"
-          ),
-          font=ctk.CTkFont(size=13, weight="bold"),
+          text=uni_title,
+          font=ctk.CTkFont(size=14, weight="bold"),
           text_color=TEXT_PRIMARY,
           anchor="w",
-      ).grid(row=0, column=0, sticky="w")
+      ).grid(row=0, column=0, sticky="ew")
 
       ctk.CTkButton(
           top,
           text="Sil",
           width=56,
           height=26,
-          command=lambda pk=prog.program_kodu: self._on_remove_target(pk),
-      ).grid(row=0, column=1, padx=(8, 0))
+          command=lambda p=prog: self._on_remove_target(p),
+      ).grid(row=0, column=1, padx=(10, 0))
 
+      # 2. Satır: Bölüm ve Hedef Puan
+      mid = ctk.CTkFrame(card, fg_color="transparent")
+      mid.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+      mid.grid_columnconfigure(0, weight=1)
+
+      bolum_text = prog.bolum or prog.uni_bolum_label
+      ctk.CTkLabel(
+          mid,
+          text=f"Bölüm: {bolum_text}   |   Hedef Puan: {prog.en_kucuk_puan:.2f}",
+          font=ctk.CTkFont(size=12),
+          text_color=TEXT_SECONDARY,
+          anchor="w",
+      ).grid(row=0, column=0, sticky="ew")
+
+      # 3. Satır: AVG 5 ve AVG 10 uzaklıkları
       bottom = ctk.CTkFrame(card, fg_color="transparent")
-      bottom.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+      bottom.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
 
       ctk.CTkLabel(
           bottom,
