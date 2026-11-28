@@ -7,6 +7,7 @@ from db.repositories.target_repository import (
     load_saved_target_programs,
     save_target_program,
 )
+from engine.target_analyzer import get_avg_nets_for_exam_type
 from themes.theme import (
     ACCENT_BLUE,
     BORDER_DARK,
@@ -194,91 +195,93 @@ class TargetView(ctk.CTkFrame):
       self.refresh()
 
   def refresh(self) -> None:
-    for child in self.scroll_list.winfo_children():
-      child.destroy()
+      for child in self.scroll_list.winfo_children():
+          child.destroy()
 
-    avg5, avg10 = self._fetch_averages()
+      if not self.selected_targets:
+          empty_lbl = ctk.CTkLabel(
+              self.scroll_list,
+              text=(
+                  "Henüz hedef eklenmedi. Arama kutusuna 'istanbul' gibi bir ifade"
+                  " yazıp program seçerek ekleyebilirsin."
+              ),
+              text_color=TEXT_SECONDARY,
+              font=ctk.CTkFont(size=13),
+          )
+          empty_lbl.grid(row=0, column=0, pady=28)
+          return
 
-    if not self.selected_targets:
-      empty_lbl = ctk.CTkLabel(
-          self.scroll_list,
-          text=(
-              "Henüz hedef eklenmedi. Arama kutusuna 'istanbul' gibi bir ifade"
-              " yazıp program seçerek ekleyebilirsin."
-          ),
-          text_color=TEXT_SECONDARY,
-          font=ctk.CTkFont(size=13),
-      )
-      empty_lbl.grid(row=0, column=0, pady=28)
-      return
+      for idx, prog in enumerate(self.selected_targets):
+          target_exam_type = getattr(prog, "exam_type", None) or "TYT"
+          avg5_net, avg10_net = get_avg_nets_for_exam_type(
+              target_exam_type, db_path=DB_PATH
+          )
+          dist = compute_avg_distances(
+              target_puan=prog.en_kucuk_puan,
+              avg5=avg5_net,
+              avg10=avg10_net,
+          )
 
-    for idx, prog in enumerate(self.selected_targets):
-      dist = compute_avg_distances(
-          target_puan=prog.en_kucuk_puan,
-          avg5=avg5,
-          avg10=avg10,
-      )
+          card = ctk.CTkFrame(
+              self.scroll_list,
+              fg_color=CARD_DARK,
+              border_width=1,
+              border_color=BORDER_DARK,
+              corner_radius=8,
+          )
+          card.grid(row=idx, column=0, sticky="ew", padx=6, pady=6)
+          card.grid_columnconfigure(0, weight=1)
 
-      card = ctk.CTkFrame(
-          self.scroll_list,
-          fg_color=CARD_DARK,
-          border_width=1,
-          border_color=BORDER_DARK,
-          corner_radius=8,
-      )
-      card.grid(row=idx, column=0, sticky="ew", padx=6, pady=6)
-      card.grid_columnconfigure(0, weight=1)
+          # 1. Satır: Üniversite adı (bir punto büyük) + Sil butonu
+          top = ctk.CTkFrame(card, fg_color="transparent")
+          top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+          top.grid_columnconfigure(0, weight=1)
 
-      # 1. Satır: Üniversite adı (bir punto büyük) + Sil butonu
-      top = ctk.CTkFrame(card, fg_color="transparent")
-      top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
-      top.grid_columnconfigure(0, weight=1)
+          uni_title = prog.universite_adi or prog.uni_bolum_label
+          ctk.CTkLabel(
+              top,
+              text=uni_title,
+              font=ctk.CTkFont(size=14, weight="bold"),
+              text_color=TEXT_PRIMARY,
+              anchor="w",
+          ).grid(row=0, column=0, sticky="ew")
 
-      uni_title = prog.universite_adi or prog.uni_bolum_label
-      ctk.CTkLabel(
-          top,
-          text=uni_title,
-          font=ctk.CTkFont(size=14, weight="bold"),
-          text_color=TEXT_PRIMARY,
-          anchor="w",
-      ).grid(row=0, column=0, sticky="ew")
+          ctk.CTkButton(
+              top,
+              text="Sil",
+              width=56,
+              height=26,
+              command=lambda p=prog: self._on_remove_target(p),
+          ).grid(row=0, column=1, padx=(10, 0))
 
-      ctk.CTkButton(
-          top,
-          text="Sil",
-          width=56,
-          height=26,
-          command=lambda p=prog: self._on_remove_target(p),
-      ).grid(row=0, column=1, padx=(10, 0))
+          # 2. Satır: Bölüm ve Hedef Puan
+          mid = ctk.CTkFrame(card, fg_color="transparent")
+          mid.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+          mid.grid_columnconfigure(0, weight=1)
 
-      # 2. Satır: Bölüm ve Hedef Puan
-      mid = ctk.CTkFrame(card, fg_color="transparent")
-      mid.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
-      mid.grid_columnconfigure(0, weight=1)
+          bolum_text = prog.bolum or prog.uni_bolum_label
+          ctk.CTkLabel(
+              mid,
+              text=f"Bölüm: {bolum_text}   |   Hedef Puan: {prog.en_kucuk_puan:.2f}",
+              font=ctk.CTkFont(size=12),
+              text_color=TEXT_SECONDARY,
+              anchor="w",
+          ).grid(row=0, column=0, sticky="ew")
 
-      bolum_text = prog.bolum or prog.uni_bolum_label
-      ctk.CTkLabel(
-          mid,
-          text=f"Bölüm: {bolum_text}   |   Hedef Puan: {prog.en_kucuk_puan:.2f}",
-          font=ctk.CTkFont(size=12),
-          text_color=TEXT_SECONDARY,
-          anchor="w",
-      ).grid(row=0, column=0, sticky="ew")
+          # 3. Satır: AVG 5 ve AVG 10 uzaklıkları
+          bottom = ctk.CTkFrame(card, fg_color="transparent")
+          bottom.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
 
-      # 3. Satır: AVG 5 ve AVG 10 uzaklıkları
-      bottom = ctk.CTkFrame(card, fg_color="transparent")
-      bottom.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+          ctk.CTkLabel(
+              bottom,
+              text=f"AVG 5 ({avg5_net:.2f}): {dist.text_avg5}",
+              font=ctk.CTkFont(size=12, weight="bold"),
+              text_color="#4ADE80" if dist.diff_avg5 >= 0 else "#F87171",
+          ).grid(row=0, column=0, padx=(0, 24), sticky="w")
 
-      ctk.CTkLabel(
-          bottom,
-          text=f"AVG 5 ({avg5:.2f}): {dist.text_avg5}",
-          font=ctk.CTkFont(size=12, weight="bold"),
-          text_color="#4ADE80" if dist.diff_avg5 >= 0 else "#F87171",
-      ).grid(row=0, column=0, padx=(0, 24), sticky="w")
-
-      ctk.CTkLabel(
-          bottom,
-          text=f"AVG 10 ({avg10:.2f}): {dist.text_avg10}",
-          font=ctk.CTkFont(size=12, weight="bold"),
-          text_color="#4ADE80" if dist.diff_avg10 >= 0 else "#F87171",
-      ).grid(row=0, column=1, sticky="w")
+          ctk.CTkLabel(
+              bottom,
+              text=f"AVG 10 ({avg10_net:.2f}): {dist.text_avg10}",
+              font=ctk.CTkFont(size=12, weight="bold"),
+              text_color="#4ADE80" if dist.diff_avg10 >= 0 else "#F87171",
+          ).grid(row=0, column=1, sticky="w")

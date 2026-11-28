@@ -3,7 +3,6 @@ from pathlib import Path
 
 from config import DB_PATH
 from db.database import get_connection
-from db.repositories.target_repository import list_targets
 
 
 @dataclass(frozen=True)
@@ -39,6 +38,38 @@ def get_latest_net_for_exam_type(
         ).fetchone()
 
     return float(row["total_net"]) if row is not None else 0.0
+
+def get_avg_nets_for_exam_type(
+    exam_type: str,
+    db_path: Path = DB_PATH,
+) -> tuple[float, float]:
+  """
+    İlgili sınav türü ('TYT' veya 'AYT') için exams tablosundaki son 5 ve son 10
+    denemenin total_net ortalamasını (avg5_net, avg10_net) döndürür.
+    """
+  if exam_type not in ("TYT", "AYT"):
+    raise ValueError(f"Geçersiz sınav türü: {exam_type}")
+
+  with get_connection(db_path) as conn:
+    rows = conn.execute(
+        """
+            SELECT total_net
+            FROM exams
+            WHERE exam_type = ?
+            ORDER BY exam_date DESC, id DESC
+            LIMIT 10;
+            """,
+        (exam_type,),
+    ).fetchall()
+
+  nets = [float(r["total_net"]) for r in rows if r["total_net"] is not None]
+  if not nets:
+    return 0.0, 0.0
+
+  last_5 = nets[:5]
+  avg5_net = round(sum(last_5) / len(last_5), 2)
+  avg10_net = round(sum(nets) / len(nets), 2)
+  return avg5_net, avg10_net
 
 
 def determine_target_status(
