@@ -1,5 +1,5 @@
+# Dosya: db/schema.py
 from pathlib import Path
-import sqlite3
 
 from config import DB_PATH
 from db.database import get_connection
@@ -104,11 +104,42 @@ SCHEMA_STATEMENTS: list[str] = [
         value TEXT NOT NULL
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS practice_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_type TEXT NOT NULL CHECK (session_type IN ('BRANS', 'TEST')),
+        subject TEXT NOT NULL,
+        title TEXT NOT NULL,
+        session_date TEXT NOT NULL,
+        correct_count INTEGER NOT NULL DEFAULT 0 CHECK (correct_count >= 0),
+        wrong_count INTEGER NOT NULL DEFAULT 0 CHECK (wrong_count >= 0),
+        blank_count INTEGER NOT NULL DEFAULT 0 CHECK (blank_count >= 0),
+        net_score REAL NOT NULL DEFAULT 0.0,
+        accuracy_rate REAL NOT NULL DEFAULT 0.0
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS practice_mistakes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        topic_id TEXT NOT NULL,
+        outcome_type TEXT NOT NULL CHECK (outcome_type IN ('YANLIS', 'BOS')),
+        item_order INTEGER NOT NULL CHECK (item_order >= 1),
+        reason TEXT NOT NULL CHECK (
+            reason IN ('konu_eksigi', 'dikkat_hatasi', 'sure_yetmedi', 'supheli_dogru')
+        ),
+        FOREIGN KEY (session_id) REFERENCES practice_sessions(id) ON DELETE CASCADE,
+        FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE RESTRICT
+    );
+    """,
 ]
 
 
 def initialize_database(db_path: Path = DB_PATH) -> None:
-    with get_connection(db_path) as conn:
+    target_path = Path(db_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with get_connection(target_path) as conn:
         for statement in SCHEMA_STATEMENTS:
             conn.execute(statement)
 
@@ -119,6 +150,7 @@ def initialize_database(db_path: Path = DB_PATH) -> None:
             VALUES (1, 0, 1, 'E');
             """
         )
+        conn.commit()
 
 
 if __name__ == "__main__":
