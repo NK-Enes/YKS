@@ -7,7 +7,10 @@ from engine.hunter_rank_engine import (
 )
 from engine.admission_estimator import (
     CATEGORIES,
+    add_custom_query,
+    delete_custom_query,
     find_best_admissible_by_category,
+    find_best_for_custom_queries,
 )
 from themes.theme import (
     ACCENT_BLUE,
@@ -136,6 +139,38 @@ class HunterView(ctk.CTkFrame):
         val_lbl.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
         self.category_match_labels[cat_name] = val_lbl
 
+    # Dosya: ui/hunter_view.py (sol panel içinde 5 kategorinin altına eklenecek kısım)
+    custom_add_row = ctk.CTkFrame(left_panel, fg_color="transparent")
+    custom_add_row.grid(
+        row=len(CATEGORIES) + 1, column=0, sticky="ew", padx=14, pady=(10, 4)
+    )
+    custom_add_row.grid_columnconfigure(0, weight=1)
+
+    self.custom_query_entry = ctk.CTkEntry(
+        custom_add_row,
+        placeholder_text="Bölüm yaz (ör. Endüstri, Mimarlık)...",
+        height=30,
+    )
+    self.custom_query_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+    self.custom_query_entry.bind("<Return>", lambda _e: self._on_add_custom_query())
+
+    ctk.CTkButton(
+        custom_add_row,
+        text="Ekle",
+        width=64,
+        height=30,
+        fg_color=ACCENT_BLUE,
+        command=self._on_add_custom_query,
+    ).grid(row=0, column=1)
+
+    self.custom_queries_container = ctk.CTkFrame(
+        left_panel, fg_color="transparent"
+    )
+    self.custom_queries_container.grid(
+        row=len(CATEGORIES) + 2, column=0, sticky="ew", padx=14, pady=(2, 12)
+    )
+    self.custom_queries_container.grid_columnconfigure(0, weight=1)
+
     # 2. Parça (Sağ): Kendi çalışmalarını girmesi ("30 dk MAT konu çalıştım" vb.)
     right_panel = ctk.CTkFrame(
         bottom_container,
@@ -250,6 +285,71 @@ class HunterView(ctk.CTkFrame):
     )
     self.refresh()
 
+  # Dosya: ui/hunter_view.py (HunterView sınıfı metotları)
+  def _on_add_custom_query(self) -> None:
+      txt = self.custom_query_entry.get().strip()
+      if not txt:
+          return
+      add_custom_query(txt, db_path=DB_PATH)
+      self.custom_query_entry.delete(0, "end")
+      self.refresh()
+
+  def _on_delete_custom_query(self, query_id: int) -> None:
+      delete_custom_query(query_id, db_path=DB_PATH)
+      self.refresh()
+
+  def _render_custom_query_rows(self) -> None:
+      for child in self.custom_queries_container.winfo_children():
+          child.destroy()
+
+      items = find_best_for_custom_queries(db_path=DB_PATH)
+      for r_idx, item in enumerate(items):
+          row_card = ctk.CTkFrame(
+              self.custom_queries_container,
+              fg_color=CARD_DARK,
+              border_width=1,
+              border_color=BORDER_DARK,
+              corner_radius=8,
+          )
+          row_card.grid(row=r_idx, column=0, sticky="ew", pady=3)
+          row_card.grid_columnconfigure(0, weight=1)
+
+          header = ctk.CTkFrame(row_card, fg_color="transparent")
+          header.grid(row=0, column=0, sticky="ew", padx=10, pady=(5, 1))
+          header.grid_columnconfigure(0, weight=1)
+
+          ctk.CTkLabel(
+              header,
+              text=item["query_text"],
+              font=ctk.CTkFont(size=12, weight="bold"),
+              text_color=ACCENT_BLUE,
+              anchor="w",
+          ).grid(row=0, column=0, sticky="ew")
+
+          ctk.CTkButton(
+              header,
+              text="✕",
+              width=24,
+              height=22,
+              fg_color="transparent",
+              text_color=TEXT_SECONDARY,
+              command=lambda qid=item["id"]: self._on_delete_custom_query(qid),
+          ).grid(row=0, column=1)
+
+          has_score = item["matched_score"] is not None
+          desc = (
+              f"{item['matched_title']}  ({item['matched_score']:.2f})"
+              if has_score
+              else item["matched_title"]
+          )
+          ctk.CTkLabel(
+              row_card,
+              text=desc,
+              font=ctk.CTkFont(size=12),
+              text_color="#4ADE80" if has_score else TEXT_SECONDARY,
+              anchor="w",
+          ).grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
   def refresh(self) -> None:
     state = evaluate_hunter_rank_view(db_path=DB_PATH)
 
@@ -288,3 +388,4 @@ class HunterView(ctk.CTkFrame):
                 text=m.matched_title,
                 text_color=TEXT_SECONDARY,
             )
+    self._render_custom_query_rows()

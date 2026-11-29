@@ -5,6 +5,7 @@ import re
 
 from config import DB_PATH
 from data.yks_catalog import YksCatalog
+from db.database import get_connection
 from engine.yks_score_calculator import get_avg_yks_scores_for_exam_type
 
 
@@ -206,3 +207,95 @@ def find_best_admissible_by_category(
     )
 
   return results
+
+def ensure_custom_queries_table(conn) -> None:
+  conn.execute("""
+        CREATE TABLE IF NOT EXISTS custom_target_queries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            query_text TEXT NOT NULL UNIQUE
+        )
+        """)
+  conn.commit()
+
+
+def add_custom_query(query_text: str, db_path: Path = DB_PATH) -> None:
+  cleaned = " ".join((query_text or "").strip().split())
+  if not cleaned:
+    return
+  with get_connection(db_path) as conn:
+    ensure_custom_queries_table(conn)
+    conn.execute(
+        "INSERT OR IGNORE INTO custom_target_queries (query_text) VALUES (?)",
+        (cleaned,),
+    )
+    conn.commit()
+
+
+def delete_custom_query(query_id: int, db_path: Path = DB_PATH) -> None:
+  with get_connection(db_path) as conn:
+    ensure_custom_queries_table(conn)
+    conn.execute("DELETE FROM custom_target_queries WHERE id = ?", (query_id,))
+    conn.commit()
+
+
+def get_custom_queries(db_path: Path = DB_PATH) -> list[tuple[int, str]]:
+  with get_connection(db_path) as conn:
+    ensure_custom_queries_table(conn)
+    rows = conn.execute(
+        "SELECT id, query_text FROM custom_target_queries ORDER BY id ASC"
+    ).fetchall()
+  return [(int(r[0]), str(r[1])) for r in rows]
+
+
+def find_best_for_custom_queries(
+    user_score: float | None = None,
+    catalog_path: str = "data/yks_data.json",
+    db_path: Path = DB_PATH,
+) -> list[dict]:
+  """
+    Kullanıcının eklediği her özel bölüm/arama kelimesi için girebileceği
+    en yüksek taban puanlı programı döner.
+    """
+  score_limit = (
+      float(user_score)
+      if user_score is not None
+      else get_estimated_user_score(db_path=db_path)
+  )
+  queries = get_custom_queries(db_path=db_path)
+  if not queries:
+    return []
+
+  programs = _iter_catalog_programs(catalog_path=catalog_path)
+  parsed_programs: list[tuple[float, str, str]] = []
+  for prog in programs:
+    uni, bolum, meta, prog_score = _extract_program_fields(prog)
+    if prog_score <= 0:
+      continue
+    display_name = f"{uni} — {bolum}".strip(" —") if (uni or bolum) else meta
+    search_haystack = f"{bolum} {meta}".lower()
+    parsed_programs.append((prog_score, display_name, search_haystack))
+
+  out: list[dict] = []
+  for q_id, q_text in queries:
+    needle = q_text.lower()
+    eligible = [
+        (p_score, title)
+        for p_score, title, haystack in parsed_programs
+        if needle in haystack and p_score <= score_limit
+    ]
+    if eligible:
+      best_score, best_title = max(eligible, key=lambda x: x[0])
+      out.append({
+          "id": q_id,
+          "query_text": q_text,
+          "matched_title": best_title,
+          "matched_score": round(best_score, 2),
+      })
+    else:
+      out.append({
+          "id": q_id,
+          "query_text": q_text,
+          "matched_title": "Bu puanla eşleşen program yok",
+          "matched_score": None,
+      })
+  return out
