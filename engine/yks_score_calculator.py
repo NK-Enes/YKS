@@ -137,3 +137,100 @@ def get_avg_yks_scores_for_exam_type(
     avg5_score = round(sum(last_5) / len(last_5), 2)
     avg10_score = round(sum(scores) / len(scores), 2)
     return avg5_score, avg10_score
+# Dosya: engine/yks_score_calculator.py (sonuna eklenecek fonksiyonlar)
+def save_user_obp(
+    obp: float, obp_broken: bool = False, db_path: Path = DB_PATH
+) -> tuple[float, bool]:
+  """Kullanıcının OBP (0-100) ve kırık OBP bilgisini user_settings tablosuna kaydeder."""
+  clean_obp = round(max(0.0, min(100.0, float(obp or 0.0))), 2)
+  broken_flag = bool(obp_broken)
+  with get_connection(db_path) as conn:
+    conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                obp REAL NOT NULL DEFAULT 0.0,
+                obp_broken INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+    conn.execute(
+        """
+            INSERT INTO user_settings (id, obp, obp_broken)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                obp = excluded.obp,
+                obp_broken = excluded.obp_broken
+            """,
+        (clean_obp, 1 if broken_flag else 0),
+    )
+    conn.commit()
+  return clean_obp, broken_flag
+
+
+def get_user_obp_settings(db_path: Path = DB_PATH) -> tuple[float, bool]:
+  return _safe_get_obp(db_path)
+
+
+def get_combined_yks_placement_scores(db_path: Path = DB_PATH) -> dict:
+  """
+    TYT + AYT + OBP formülüyle birleşik YKS Yerleştirme Puanı (Avg5 ve Avg10) hesaplar:
+      - TYT katkısı (%40): 100 + (TYT_Net * 1.33)
+      - AYT katkısı (%60): AYT_Net * 3.0
+      - OBP katkısı: OBP * 0.6 (kırık OBP ise OBP * 0.3)
+    AYT denemesi girilmemişse bile TYT + OBP üzerinden güncel tahmini puanı üretir.
+    """
+  obp, obp_broken = _safe_get_obp(db_path)
+  obp_bonus = calculate_obp_contribution(obp, obp_broken)
+
+  with get_connection(db_path) as conn:
+    tyt_rows = conn.execute("""
+            SELECT total_net FROM exams
+            WHERE exam_type = 'TYT'
+            ORDER BY exam_date DESC, id DESC
+            LIMIT 10;
+            """).fetchall()
+    ayt_rows = conn.execute("""
+            SELECT total_net FROM exams
+            WHERE exam_type = 'AYT'
+            ORDER BY exam_date DESC, id DESC
+            LIMIT 10;
+            """).fetchall()
+
+  tyt_nets = [float(r[0] or 0.0) for r in tyt_rows]
+  ayt_nets = [float(r[0] or 0.0) for r in ayt_rows]
+
+  tyt_avg5_net = sum(tyt_nets[:5]) / len(tyt_nets[:5]) if tyt_nets else 0.0
+  tyt_avg10_net = sum(tyt_nets) / len(tyt_nets) if tyt_nets else 0.0
+
+  ayt_avg5_net = sum(ayt_nets[:5]) / len(ayt_nets[:5]) if ayt_nets else 0.0
+  ayt_avg10_net = sum(ayt_nets) / len(ayt_nets) if ayt_nets else 0.0
+
+  has_any_exam = bool(tyt_nets or ayt_nets)
+  base_const = 100.0 if has_any_exam else 0.0
+
+  yks_avg5 = round(
+      min(
+          600.0,
+          base_const + (tyt_avg5_net * 1.33) + (ayt_avg5_net * 3.0) + obp_bonus,
+      ),
+      2,
+  )
+  yks_avg10 = round(
+      min(
+          600.0,
+          base_const
+          + (tyt_avg10_net * 1.33)
+          + (ayt_avg10_net * 3.0)
+          + obp_bonus,
+      ),
+      2,
+  )
+
+  return {
+      "obp": obp,
+      "obp_broken": obp_broken,
+      "obp_bonus": round(obp_bonus, 2),
+      "tyt_avg5_net": round(tyt_avg5_net, 2),
+      "ayt_avg5_net": round(ayt_avg5_net, 2),
+      "yks_avg5": yks_avg5,
+      "yks_avg10": yks_avg10,
+  }

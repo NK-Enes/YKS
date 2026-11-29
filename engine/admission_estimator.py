@@ -6,7 +6,7 @@ import re
 from config import DB_PATH
 from data.yks_catalog import YksCatalog
 from db.database import get_connection
-from engine.yks_score_calculator import get_avg_yks_scores_for_exam_type
+from engine.yks_score_calculator import get_avg_yks_scores_for_exam_type,get_combined_yks_placement_scores
 
 
 @dataclass(frozen=True)
@@ -144,11 +144,9 @@ def _iter_catalog_programs(catalog_path: str = "data/yks_data.json"):
 
 
 def get_estimated_user_score(db_path: Path = DB_PATH) -> float:
-  """Kullanıcının AYT/TYT ortalama puanından güncel tahmini puanı üretir."""
-  ayt_avg5, _ = get_avg_yks_scores_for_exam_type("AYT", db_path=db_path)
-  tyt_avg5, _ = get_avg_yks_scores_for_exam_type("TYT", db_path=db_path)
-  # AYT denemesi varsa AYT puanını, yoksa TYT puanını temel alır
-  return round(ayt_avg5 if ayt_avg5 > 0 else tyt_avg5, 2)
+  """TYT + AYT + OBP birleşik YKS yerleştirme puanını (Avg5) döner."""
+  scores = get_combined_yks_placement_scores(db_path=db_path)
+  return float(scores["yks_avg5"])
 
 
 def find_best_admissible_by_category(
