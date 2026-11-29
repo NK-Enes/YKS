@@ -1,10 +1,11 @@
-from datetime import date, datetime, timedelta, timezone
+# Dosya: engine/quest_engine.py
+from datetime import date, timedelta
 from pathlib import Path
 
 from config import DB_PATH
 from db.database import get_connection
 from db.repositories.quest_repository import create_quest, get_quests_by_date
-from engine.hunter_engine import grant_quest_xp
+from engine.hunter_xp_engine import record_xp_event
 from engine.topic_analyzer import analyze_topics_for_exam_type
 
 
@@ -97,7 +98,7 @@ def carry_over_unfinished_quests(
                     int(row["target_count"]),
                     int(row["current_count"]),
                     str(row["unit"]),
-                    int(row["xp_reward"]),
+                    1,
                 ),
             )
             created_ids.append(int(cursor.lastrowid))
@@ -115,7 +116,7 @@ def generate_daily_quests(
     Belirtilen gün için günlük görevleri idempotent biçimde üretir:
     1. Önceki günden devreden (tek seferlik) görevleri taşır.
     2. O gün için zaten görev varsa tekrar üretmez.
-    3. Avg5 önceliklerine göre yeni günlük görevler oluşturur.
+    3. Avg5 önceliklerine göre yeni günlük görevler oluşturur (her görev 1 XP).
     """
     if daily_question_goal <= 0:
         raise ValueError("Günlük soru hedefi pozitif olmalıdır.")
@@ -127,7 +128,6 @@ def generate_daily_quests(
     if existing:
         return existing
 
-    # TYT ve AYT için en yüksek öncelikli zayıf konuları topla
     tyt_ranked = analyze_topics_for_exam_type("TYT", db_path=db_path)
     ayt_ranked = analyze_topics_for_exam_type("AYT", db_path=db_path)
 
@@ -146,7 +146,7 @@ def generate_daily_quests(
             related_topic_id=weak_topics[0].topic_id,
             target_count=first_target,
             unit="question",
-            xp_reward=40,
+            xp_reward=1,
             is_carryover=0,
             db_path=db_path,
         )
@@ -159,7 +159,7 @@ def generate_daily_quests(
                 related_topic_id=weak_topics[1].topic_id,
                 target_count=second_target,
                 unit="question",
-                xp_reward=35,
+                xp_reward=1,
                 is_carryover=0,
                 db_path=db_path,
             )
@@ -170,19 +170,18 @@ def generate_daily_quests(
             related_topic_id=None,
             target_count=daily_question_goal,
             unit="question",
-            xp_reward=30,
+            xp_reward=1,
             is_carryover=0,
             db_path=db_path,
         )
 
-    # Odak konu tekrar görevi (dakika bazlı)
     create_quest(
         quest_date=target_day,
         title="Odak Konu Tekrarı ve Analiz (30 dk)",
         related_topic_id=weak_topics[0].topic_id if weak_topics else None,
         target_count=30,
         unit="minute",
-        xp_reward=25,
+        xp_reward=1,
         is_carryover=0,
         db_path=db_path,
     )
@@ -195,56 +194,76 @@ def advance_quest_progress(
     increment_by: int,
     db_path: Path = DB_PATH,
 ) -> dict:
-    """
+  """
     Görev ilerlemesini artırır; hedef tamamlandığında görevi tamamlandı olarak
-    işaretler ve XP ödülünü yalnızca bir kez verir.
+    işaretler ve günlük 10 XP sınırına bağlı olarak 1 XP ödülünü yalnızca bir kez verir.
     """
-    if increment_by < 0:
-        raise ValueError("İlerleme artışı negatif olamaz.")
+  if increment_by < 0:
+    raise ValueError("İlerleme artışı negatif olamaz.")
 
-    timestamp = datetime.now(timezone.utc).isoformat()
+  should_award_xp = False
+  quest_date = ""
 
-    with get_connection(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT id, target_count, current_count, xp_reward, is_completed
+  with get_connection(db_path) as conn:
+    row = conn.execute(
+        """
+            SELECT id, quest_date, target_count, current_count, is_completed, xp_awarded
             FROM daily_quests
             WHERE id = ?;
             """,
-            (quest_id,),
-        ).fetchone()
+        (quest_id,),
+    ).fetchone()
 
-        if row is None:
-            raise ValueError(f"Görev bulunamadı: quest_id={quest_id}")
+    if row is None:
+      raise ValueError(f"Görev bulunamadı: quest_id={quest_id}")
 
-        target_count = int(row["target_count"])
-        new_count = int(row["current_count"]) + increment_by
-        completed_now = 1 if new_count >= target_count else int(row["is_completed"])
-        xp_reward = int(row["xp_reward"])
+    quest_date = str(row["quest_date"])
+    target_count = int(row["target_count"])
+    new_count = int(row["current_count"]) + increment_by
+    completed_now = 1 if new_count >= target_count else int(row["is_completed"])
+    already_awarded = int(row["xp_awarded"])
 
-        conn.execute(
-            """
+    conn.execute(
+        """
             UPDATE daily_quests
             SET current_count = ?,
                 is_completed = ?
             WHERE id = ?;
             """,
-            (new_count, completed_now, quest_id),
-        )
+        (new_count, completed_now, quest_id),
+    )
 
-    xp_result = None
-    if completed_now == 1:
-        xp_result = grant_quest_xp(
-            quest_id=quest_id,
-            xp_amount=xp_reward,
-            db_path=db_path,
-            created_at=timestamp,
-        )
+    if completed_now == 1 and already_awarded == 0:
+      should_award_xp = True
 
+  # İlk bağlantı kapandıktan sonra XP kaydını ayrı transaction olarak işle
+  xp_result = None
+  if should_award_xp:
+    awarded_xp, daily_total = record_xp_event(
+        source_type="quest",
+        source_ref=f"quest:{quest_id}",
+        task_count=1,
+        event_date=quest_date,
+        db_path=db_path,
+    )
     with get_connection(db_path) as conn:
-        updated_quest = dict(
-            conn.execute(
-                """
+      conn.execute(
+          """
+                UPDATE daily_quests
+                SET xp_awarded = 1
+                WHERE id = ?;
+                """,
+          (quest_id,),
+      )
+    xp_result = {
+        "awarded_xp": awarded_xp,
+        "daily_total": daily_total,
+    }
+
+  with get_connection(db_path) as conn:
+    updated_quest = dict(
+        conn.execute(
+            """
                 SELECT
                     id, quest_date, title, related_topic_id,
                     target_count, current_count, unit, xp_reward,
@@ -252,11 +271,11 @@ def advance_quest_progress(
                 FROM daily_quests
                 WHERE id = ?;
                 """,
-                (quest_id,),
-            ).fetchone()
-        )
+            (quest_id,),
+        ).fetchone()
+    )
 
-    return {
-        "quest": updated_quest,
-        "xp_result": xp_result,
-    }
+  return {
+      "quest": updated_quest,
+      "xp_result": xp_result,
+  }

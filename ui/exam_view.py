@@ -10,6 +10,7 @@ from db.repositories.practice_repository import (
     save_practice_session,
     save_review_item,
 )
+from engine.hunter_xp_engine import record_xp_event
 from engine.review_flow import (
     ReviewStep,
     build_multi_subject_review_steps,
@@ -380,8 +381,24 @@ class ExamView(ctk.CTkFrame):
             self._active_ref_type = "PRACTICE"
             self._active_ref_id = session_id
             step_inputs = [(subj, w, b)]
+
+            if mode == "BRANS":
+                record_xp_event(
+                    source_type="exam_branch",
+                    source_ref=f"practice:{session_id}",
+                    event_date=session_date,
+                    db_path=DB_PATH,
+                )
+            else:
+                total_q = c + w + b
+                record_xp_event(
+                    source_type="test_questions",
+                    source_ref=f"practice:{session_id}",
+                    question_count=total_q,
+                    event_date=session_date,
+                    db_path=DB_PATH,
+                )
         else:
-            # Mevcut exams tablosuna ders netleriyle yaz
             net_map = {
                 "Türkçe": "net_turkce",
                 "Sosyal": "net_sosyal",
@@ -422,6 +439,13 @@ class ExamView(ctk.CTkFrame):
                 conn.commit()
                 self._active_ref_type = "EXAM"
                 self._active_ref_id = int(cur.lastrowid)
+
+            record_xp_event(
+                source_type="exam_full",
+                source_ref=f"exam:{self._active_ref_id}",
+                event_date=session_date,
+                db_path=DB_PATH,
+            )
 
             step_inputs = [(subj, w, b) for subj, _c, w, b in dyb_rows]
 
