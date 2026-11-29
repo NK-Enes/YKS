@@ -5,6 +5,10 @@ from engine.hunter_rank_engine import (
     add_custom_study_log,
     evaluate_hunter_rank_view,
 )
+from engine.admission_estimator import (
+    CATEGORIES,
+    find_best_admissible_by_category,
+)
 from themes.theme import (
     ACCENT_BLUE,
     BORDER_DARK,
@@ -83,7 +87,7 @@ class HunterView(ctk.CTkFrame):
     bottom_container.grid_columnconfigure(1, weight=1)
     bottom_container.grid_rowconfigure(0, weight=1)
 
-    # 1. Parça (Sol): Güncel durumu nereyi kazanır (şimdilik boş bırakıldı)
+    # Dosya: ui/hunter_view.py (_build_bottom_split_panels içinde sol panel)
     left_panel = ctk.CTkFrame(
         bottom_container,
         fg_color=PANEL_DARK,
@@ -93,21 +97,44 @@ class HunterView(ctk.CTkFrame):
     )
     left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     left_panel.grid_columnconfigure(0, weight=1)
-    left_panel.grid_rowconfigure(1, weight=1)
 
     ctk.CTkLabel(
         left_panel,
-        text="GÜNCEL DURUM — NEREYİ KAZANIR",
+        text="GÜNCEL DURUM — NEREYİ KAZANIR (EN YÜKSEK)",
         font=ctk.CTkFont(size=14, weight="bold"),
         text_color=TEXT_PRIMARY,
         anchor="w",
-    ).grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 6))
+    ).grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 8))
 
-    ctk.CTkLabel(
-        left_panel,
-        text="",
-        text_color=TEXT_SECONDARY,
-    ).grid(row=1, column=0, sticky="nsew", padx=14, pady=14)
+    self.category_match_labels: dict[str, ctk.CTkLabel] = {}
+    for idx, cat_name in enumerate(CATEGORIES, start=1):
+        row_card = ctk.CTkFrame(
+            left_panel,
+            fg_color=CARD_DARK,
+            border_width=1,
+            border_color=BORDER_DARK,
+            corner_radius=8,
+        )
+        row_card.grid(row=idx, column=0, sticky="ew", padx=14, pady=4)
+        row_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            row_card,
+            text=f"{idx}. {cat_name}",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=ACCENT_BLUE,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 1))
+
+        val_lbl = ctk.CTkLabel(
+            row_card,
+            text="—",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        )
+        val_lbl.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        self.category_match_labels[cat_name] = val_lbl
 
     # 2. Parça (Sağ): Kendi çalışmalarını girmesi ("30 dk MAT konu çalıştım" vb.)
     right_panel = ctk.CTkFrame(
@@ -245,3 +272,19 @@ class HunterView(ctk.CTkFrame):
           "1.0", "\n".join(state.recent_study_entries)
       )
     self.study_history_box.configure(state="disabled")
+    # Dosya: ui/hunter_view.py (refresh metodu sonuna ekle)
+    matches = find_best_admissible_by_category(db_path=DB_PATH)
+    for m in matches:
+        lbl = self.category_match_labels.get(m.category_name)
+        if lbl is None:
+            continue
+        if m.matched_score is not None:
+            lbl.configure(
+                text=f"{m.matched_title}  ({m.matched_score:.2f})",
+                text_color="#4ADE80",
+            )
+        else:
+            lbl.configure(
+                text=m.matched_title,
+                text_color=TEXT_SECONDARY,
+            )
