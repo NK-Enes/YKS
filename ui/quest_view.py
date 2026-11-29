@@ -1,170 +1,269 @@
+# Dosya: ui/quest_view.py
 from datetime import date
 import customtkinter as ctk
 
 from config import DB_PATH
-from db.repositories.quest_repository import get_quests_by_date
-from engine.quest_engine import advance_quest_progress, generate_daily_quests
+from engine.quest_engine import (
+    advance_quest_progress,
+    generate_daily_quests,
+    get_quest_day_stats,
+)
 from themes.theme import (
-    ACCENT_AMBER,
     ACCENT_BLUE,
-    ACCENT_GREEN,
     BORDER_DARK,
     CARD_DARK,
+    PANEL_DARK,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
 
 
 class QuestView(ctk.CTkFrame):
-    def __init__(self, master: ctk.CTkBaseClass, app: object) -> None:
-        super().__init__(master, fg_color="transparent")
+    def __init__(self, master, app=None, **kwargs) -> None:
+        super().__init__(master, fg_color="transparent", **kwargs)
         self.app = app
+        self.today_str = getattr(app, "today_str", None) or date.today().isoformat()
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        top_bar = ctk.CTkFrame(self, fg_color="transparent")
-        top_bar.grid(row=0, column=0, padx=18, pady=(16, 8), sticky="ew")
-        top_bar.grid_columnconfigure(0, weight=1)
+        self._build_header()
+        self._build_summary_strip()
+        self._build_quest_list()
 
-        ctk.CTkLabel(
-            top_bar,
+        self._sync_and_render(force=False)
+
+    def _build_header(self) -> None:
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 6))
+        header.grid_columnconfigure(0, weight=1)
+
+        title = ctk.CTkLabel(
+            header,
             text="DAILY QUESTS — GÜNLÜK GÖREVLER",
             font=ctk.CTkFont(size=20, weight="bold"),
             text_color=TEXT_PRIMARY,
-        ).grid(row=0, column=0, sticky="w")
-
-        ctk.CTkButton(
-            top_bar,
-            text="Görevleri Üret / Senkronize Et",
-            fg_color=ACCENT_BLUE,
-            text_color="#06101C",
-            hover_color="#0284C7",
-            command=self._ensure_quests,
-        ).grid(row=0, column=1)
-
-        self.feedback_lbl = ctk.CTkLabel(
-            self,
-            text="",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=ACCENT_GREEN,
+            anchor="w",
         )
-        self.feedback_lbl.grid(row=1, column=0, padx=18, pady=(0, 6), sticky="w")
+        title.grid(row=0, column=0, sticky="w")
 
-        self.quest_list = ctk.CTkScrollableFrame(
+        subtitle = ctk.CTkLabel(
+            header,
+            text="Son 5 denemedeki zayıf ders ve eksik konulara göre kişiselleştirilmiş görevler",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_SECONDARY,
+            anchor="w",
+        )
+        subtitle.grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        self.sync_btn = ctk.CTkButton(
+            header,
+            text="Görevleri Üret / Senkronize Et",
+            height=36,
+            fg_color=ACCENT_BLUE,
+            hover_color="#2563EB",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=lambda: self._sync_and_render(force=True),
+        )
+        self.sync_btn.grid(row=0, column=1, rowspan=2, sticky="e")
+
+    def _build_summary_strip(self) -> None:
+        strip = ctk.CTkFrame(
             self,
             fg_color=CARD_DARK,
-            corner_radius=10,
             border_width=1,
             border_color=BORDER_DARK,
+            corner_radius=10,
         )
-        self.quest_list.grid(row=2, column=0, padx=18, pady=(0, 18), sticky="nsew")
-        self.quest_list.grid_columnconfigure(0, weight=1)
+        strip.grid(row=1, column=0, sticky="ew", padx=20, pady=(4, 12))
+        strip.grid_columnconfigure((0, 1, 2), weight=1)
 
-    def _today(self) -> str:
-        return getattr(self.app, "today_str", date.today().isoformat())
+        self.completed_lbl = ctk.CTkLabel(
+            strip,
+            text="Tamamlanan: 0 / 0",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=TEXT_PRIMARY,
+        )
+        self.completed_lbl.grid(row=0, column=0, pady=10, padx=12, sticky="w")
 
-    def _ensure_quests(self) -> None:
-        generate_daily_quests(quest_date=self._today(), db_path=DB_PATH)
-        self.feedback_lbl.configure(text="Günlük görevler kontrol edildi.", text_color=ACCENT_BLUE)
+        self.daily_xp_lbl = ctk.CTkLabel(
+            strip,
+            text="Bugünkü XP: 0.0 / 10 XP",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color="#4ADE80",
+        )
+        self.daily_xp_lbl.grid(row=0, column=1, pady=10, padx=12)
+
+        self.status_banner_lbl = ctk.CTkLabel(
+            strip,
+            text="Hazır",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_SECONDARY,
+        )
+        self.status_banner_lbl.grid(row=0, column=2, pady=10, padx=12, sticky="e")
+
+    def _build_quest_list(self) -> None:
+        self.scroll_container = ctk.CTkScrollableFrame(
+            self,
+            fg_color=PANEL_DARK,
+            border_width=1,
+            border_color=BORDER_DARK,
+            corner_radius=12,
+        )
+        self.scroll_container.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 18))
+        self.scroll_container.grid_columnconfigure(0, weight=1)
+
+    def _sync_and_render(self, force: bool = False) -> None:
+        quests = generate_daily_quests(
+            quest_date=self.today_str,
+            daily_question_goal=40,
+            force_regenerate=force,
+            db_path=DB_PATH,
+        )
+        self._render_quests(quests)
+
+    def _advance(self, quest_id: int, increment_by: int) -> None:
+        if increment_by <= 0:
+            return
+        res = advance_quest_progress(
+            quest_id=quest_id,
+            increment_by=increment_by,
+            db_path=DB_PATH,
+        )
+        xp_res = res.get("xp_result")
+        if xp_res:
+            awarded = float(xp_res.get("awarded_xp") or 0.0)
+            daily_tot = float(xp_res.get("daily_total") or 0.0)
+            self.status_banner_lbl.configure(
+                text=f"Görev tamamlandı! +{awarded:.1f} XP (Günlük: {daily_tot:.1f}/10)",
+                text_color="#4ADE80" if awarded > 0 else "#FBBF24",
+            )
         self.refresh()
 
-    def _advance(self, quest_id: int, step: int) -> None:
-        res = advance_quest_progress(quest_id=quest_id, increment_by=step, db_path=DB_PATH)
-        xp_info = res.get("xp_result")
-        if xp_info and xp_info.get("awarded"):
-            self.feedback_lbl.configure(
-                text=f"Görev tamamlandı! +{xp_info['xp_granted']} XP kazanıldı -> Lv.{xp_info['level']} (Rütbe {xp_info['rank']})",
-                text_color=ACCENT_GREEN,
-            )
-        else:
-            q = res["quest"]
-            self.feedback_lbl.configure(
-                text=f"İlerleme güncellendi: {q['current_count']}/{q['target_count']}",
-                text_color=ACCENT_AMBER,
-            )
-
-        self.refresh()
-        if hasattr(self.app, "refresh_all_views"):
-            # Mevcut görünümü koruyarak diğer ekranları yenile
-            for key, frame in getattr(self.app, "_frames", {}).items():
-                if key != "quest" and hasattr(frame, "refresh"):
-                    frame.refresh()
-
-    def refresh(self) -> None:
-        for child in self.quest_list.winfo_children():
+    def _render_quests(self, quests: list[dict]) -> None:
+        for child in self.scroll_container.winfo_children():
             child.destroy()
 
-        quests = get_quests_by_date(self._today(), db_path=DB_PATH)
+        stats = get_quest_day_stats(quest_date=self.today_str, db_path=DB_PATH)
+        self.completed_lbl.configure(
+            text=f"Tamamlanan: {stats['completed']} / {stats['total']}"
+        )
+        self.daily_xp_lbl.configure(
+            text=f"Bugünkü XP: {stats['daily_xp']:.1f} / {stats['daily_cap']:.0f} XP"
+        )
+
         if not quests:
             ctk.CTkLabel(
-                self.quest_list,
-                text="Bugün için görev bulunmuyor. 'Görevleri Üret' butonuna tıklayabilirsin.",
+                self.scroll_container,
+                text="Bugün için görev bulunmuyor. 'Görevleri Üret / Senkronize Et' butonuna basabilirsin.",
+                font=ctk.CTkFont(size=13),
                 text_color=TEXT_SECONDARY,
-            ).grid(row=0, column=0, padx=14, pady=14, sticky="w")
+            ).grid(row=0, column=0, pady=32)
             return
 
         for idx, q in enumerate(quests):
+            qid = int(q["id"])
+            title = str(q.get("title") or "Görev")
+            current_cnt = int(q.get("current_count") or 0)
+            target_cnt = max(1, int(q.get("target_count") or 1))
+            unit_raw = str(q.get("unit") or "question")
+            unit_tr = "soru" if unit_raw == "question" else "dk"
+            is_completed = int(q.get("is_completed") or 0) == 1
+            is_carryover = int(q.get("is_carryover") or 0) == 1
+            xp_reward = int(q.get("xp_reward") or 1)
+            remaining = max(0, target_cnt - current_cnt)
+            ratio = min(1.0, max(0.0, current_cnt / target_cnt))
+
+            border_col = "#22C55E" if is_completed else BORDER_DARK
             card = ctk.CTkFrame(
-                self.quest_list,
-                fg_color="#101726",
-                corner_radius=8,
+                self.scroll_container,
+                fg_color=CARD_DARK,
                 border_width=1,
-                border_color=ACCENT_GREEN if q["is_completed"] else BORDER_DARK,
+                border_color=border_col,
+                corner_radius=10,
             )
-            card.grid(row=idx, column=0, padx=8, pady=5, sticky="ew")
+            card.grid(row=idx, column=0, sticky="ew", padx=8, pady=6)
             card.grid_columnconfigure(0, weight=1)
 
-            tag = " [DEVİR]" if q["is_carryover"] else ""
-            status_text = "TAMAMLANDI" if q["is_completed"] else "AKTİF"
-            status_color = ACCENT_GREEN if q["is_completed"] else (ACCENT_AMBER if q["is_carryover"] else ACCENT_BLUE)
+            # Üst Satır: Başlık + Devir Rozeti + Durum/XP
+            top_row = ctk.CTkFrame(card, fg_color="transparent")
+            top_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+            top_row.grid_columnconfigure(0, weight=1)
 
+            display_title = f"{title}  [DEVİR]" if is_carryover else title
             ctk.CTkLabel(
-                card,
-                text=f"{q['title']}{tag}",
+                top_row,
+                text=display_title,
                 font=ctk.CTkFont(size=13, weight="bold"),
                 text_color=TEXT_PRIMARY,
-            ).grid(row=0, column=0, padx=12, pady=(8, 2), sticky="w")
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew")
+
+            badge_text = (
+                f"TAMAMLANDI  |  +{xp_reward} XP"
+                if is_completed
+                else f"AKTİF  |  +{xp_reward} XP"
+            )
+            badge_color = "#4ADE80" if is_completed else ACCENT_BLUE
+            ctk.CTkLabel(
+                top_row,
+                text=badge_text,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=badge_color,
+                anchor="e",
+            ).grid(row=0, column=1, padx=(12, 0))
+
+            # Orta Satır: İlerleme barı + sayısal ilerleme + aksiyon butonları
+            mid_row = ctk.CTkFrame(card, fg_color="transparent")
+            mid_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 12))
+            mid_row.grid_columnconfigure(0, weight=1)
+
+            progress_sub = ctk.CTkFrame(mid_row, fg_color="transparent")
+            progress_sub.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+            progress_sub.grid_columnconfigure(0, weight=1)
+
+            bar = ctk.CTkProgressBar(progress_sub, height=10)
+            bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+            bar.set(ratio)
 
             ctk.CTkLabel(
-                card,
-                text=f"{status_text}  |  +{q['xp_reward']} XP",
-                font=ctk.CTkFont(size=11, weight="bold"),
-                text_color=status_color,
-            ).grid(row=0, column=1, padx=12, pady=(8, 2), sticky="e")
-
-            unit_tr = "soru" if q["unit"] == "question" else "dk"
-            ctk.CTkLabel(
-                card,
-                text=f"İlerleme: {q['current_count']} / {q['target_count']} {unit_tr}",
+                progress_sub,
+                text=f"İlerleme: {current_cnt} / {target_cnt} {unit_tr}  (%{ratio * 100:.0f})",
                 font=ctk.CTkFont(size=12),
                 text_color=TEXT_SECONDARY,
-            ).grid(row=1, column=0, padx=12, pady=(0, 8), sticky="w")
+                anchor="w",
+            ).grid(row=1, column=0, sticky="w")
 
-            if not q["is_completed"]:
-                btn_box = ctk.CTkFrame(card, fg_color="transparent")
-                btn_box.grid(row=1, column=1, padx=12, pady=(0, 8), sticky="e")
-
-                step_small = 5 if q["unit"] == "question" else 10
-                remaining = max(0, int(q["target_count"]) - int(q["current_count"]))
-
+            if not is_completed:
+                step_inc = min(10, remaining) if unit_raw == "question" else min(15, remaining)
                 ctk.CTkButton(
-                    btn_box,
-                    text=f"+{step_small} {unit_tr}",
+                    mid_row,
+                    text=f"+{step_inc} {unit_tr}",
                     width=76,
-                    height=28,
-                    fg_color="#1E293B",
-                    hover_color="#334155",
-                    command=lambda qid=int(q["id"]), s=step_small: self._advance(qid, s),
-                ).pack(side="left", padx=(0, 6))
+                    height=30,
+                    fg_color=PANEL_DARK,
+                    border_width=1,
+                    border_color=BORDER_DARK,
+                    hover_color="#1F2937",
+                    command=lambda q_id=qid, inc=step_inc: self._advance(q_id, inc),
+                ).grid(row=0, column=1, padx=(0, 6))
 
                 ctk.CTkButton(
-                    btn_box,
-                    text="Bitir",
-                    width=64,
-                    height=28,
-                    fg_color=ACCENT_GREEN,
-                    text_color="#06160C",
-                    hover_color="#16A34A",
-                    command=lambda qid=int(q["id"]), rem=remaining: self._advance(qid, rem),
-                ).pack(side="left")
+                    mid_row,
+                    text="Tamamla",
+                    width=84,
+                    height=30,
+                    fg_color="#16A34A",
+                    hover_color="#15803D",
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    command=lambda q_id=qid, rem=remaining: self._advance(q_id, rem),
+                ).grid(row=0, column=2)
+
+    def refresh(self) -> None:
+        quests = generate_daily_quests(
+            quest_date=self.today_str,
+            daily_question_goal=40,
+            force_regenerate=False,
+            db_path=DB_PATH,
+        )
+        self._render_quests(quests)
