@@ -1,134 +1,91 @@
-from dataclasses import dataclass
+# Dosya: db/repositories/topic_repository.py (sonuna eklenecek fonksiyon)
+import json
 from pathlib import Path
 
 from config import DB_PATH
 from db.database import get_connection
 
 
-@dataclass(frozen=True)
-class TopicSeed:
-    id: str
-    exam_type: str
-    subject: str
-    topic_name: str
-    weight: float = 1.0
-
-
-DEFAULT_TOPICS: list[TopicSeed] = [
-    # TYT - Turkish
-    TopicSeed("TYT_TUR_SOZCUKTE_ANLAM", "TYT", "Turkish", "Meaning of Words", 1.0),
-    TopicSeed("TYT_TUR_CUMLEDE_ANLAM", "TYT", "Turkish", "Sentence Meaning", 1.0),
-    TopicSeed("TYT_TUR_PARAGRAF", "TYT", "Turkish", "Paragraph", 1.4),
-    TopicSeed("TYT_TUR_DIL_BILGISI", "TYT", "Turkish", "Grammar", 1.1),
-    # TYT - Mathematics
-    TopicSeed("TYT_MAT_TEMEL_KAVRAMLAR", "TYT", "Mathematics", "Basic Concepts", 1.1),
-    TopicSeed("TYT_MAT_SAYILAR", "TYT", "Mathematics", "Numbers", 1.1),
-    TopicSeed("TYT_MAT_PROBLEMLER", "TYT", "Mathematics", "Problems", 1.4),
-    TopicSeed("TYT_MAT_FONKSIYON_MANTIK", "TYT", "Mathematics", "Functions & Logic", 1.0),
-    TopicSeed("TYT_MAT_OLASILIK_PERM", "TYT", "Mathematics", "Permutations & Probability", 1.0),
-    TopicSeed("TYT_MAT_GEOMETRI", "TYT", "Mathematics", "Geometry", 1.2),
-    # TYT - Science (Physics, Chemistry, Biology)
-    TopicSeed("TYT_FEN_FIZIK_OPTIK_DALGA", "TYT", "Science", "Physics - Optics & Waves", 1.0),
-    TopicSeed("TYT_FEN_FIZIK_MEKANIK_ELEKTRIK", "TYT", "Science", "Physics - Mechanics & Electricity", 1.1),
-    TopicSeed("TYT_FEN_KIMYA_GENEL", "TYT", "Science", "Chemistry - Core Topics", 1.0),
-    TopicSeed("TYT_FEN_BIYOLOJI_GENEL", "TYT", "Science", "Biology - Core Topics", 1.0),
-    # TYT - Social Sciences
-    TopicSeed("TYT_SOS_TARIH", "TYT", "Social Sciences", "History", 1.0),
-    TopicSeed("TYT_SOS_COKRAFYA", "TYT", "Social Sciences", "Geography", 1.0),
-    TopicSeed("TYT_SOS_FELSEFE", "TYT", "Social Sciences", "Philosophy", 0.9),
-    TopicSeed("TYT_SOS_DIN", "TYT", "Social Sciences", "Religion", 0.9),
-    # AYT - Mathematics
-    TopicSeed("AYT_MAT_POLINOM_PARABOL_ESITSIZLIK", "AYT", "Mathematics", "Polynomials, Parabolas & Inequalities", 1.0),
-    TopicSeed("AYT_MAT_LOGARITMA_DIZILER", "AYT", "Mathematics", "Logarithms & Sequences", 1.1),
-    TopicSeed("AYT_MAT_TRIGONOMETRI", "AYT", "Mathematics", "Trigonometry", 1.3),
-    TopicSeed("AYT_MAT_LIMIT_SUREKLILIK", "AYT", "Mathematics", "Limits & Continuity", 1.1),
-    TopicSeed("AYT_MAT_TUREV", "AYT", "Mathematics", "Derivatives", 1.4),
-    TopicSeed("AYT_MAT_INTEGRAL", "AYT", "Mathematics", "Integrals", 1.4),
-    TopicSeed("AYT_MAT_ANALITIK_GEOMETRI", "AYT", "Mathematics", "Analytic Geometry", 1.1),
-    # AYT - Science (Physics, Chemistry, Biology)
-    TopicSeed("AYT_FEN_FIZIK_KUVVET_HAREKET", "AYT", "Science", "Physics - Forces & Motion", 1.2),
-    TopicSeed("AYT_FEN_FIZIK_ELEKTRIK_MANYETIZMA", "AYT", "Science", "Physics - Electricity & Magnetism", 1.2),
-    TopicSeed("AYT_FEN_FIZIK_MODERN", "AYT", "Science", "Physics - Modern Physics", 1.0),
-    TopicSeed("AYT_FEN_KIMYA_TERMODINAMIK_DENGE", "AYT", "Science", "Chemistry - Thermodynamics & Equilibrium", 1.2),
-    TopicSeed("AYT_FEN_KIMYA_ORGANIK", "AYT", "Science", "Chemistry - Organic Chemistry", 1.2),
-    TopicSeed("AYT_FEN_BIYOLOJI_SISTEMLER", "AYT", "Science", "Biology - Human Systems", 1.2),
-    TopicSeed("AYT_FEN_BIYOLOJI_GENETIK_EKOLOJI", "AYT", "Science", "Biology - Genetics & Ecology", 1.1),
-]
-
-
 def seed_topics(
-    topics: list[TopicSeed] | None = None,
     db_path: Path = DB_PATH,
+    topics_json_path: str | Path = "data/topics.json",
 ) -> int:
-    """Eksik konuları veritabanına ekler; mevcut kayıtları veya ağırlıkları değiştirmez."""
-    items = topics if topics is not None else DEFAULT_TOPICS
-    inserted = 0
-
+    """
+    `topics` tablosu boşsa konuları idempotent olarak veritabanına yükler.
+    Döner: eklenen konu sayısı.
+    """
     with get_connection(db_path) as conn:
-        for topic in items:
-            cursor = conn.execute(
-                """
-                INSERT OR IGNORE INTO topics (id, exam_type, subject, topic_name, weight)
-                VALUES (?, ?, ?, ?, ?);
-                """,
-                (topic.id, topic.exam_type, topic.subject, topic.topic_name, topic.weight),
-            )
-            if cursor.rowcount > 0:
-                inserted += 1
-
-    return inserted
-
-
-def get_topics_by_exam_type(
-    exam_type: str,
-    db_path: Path = DB_PATH,
-) -> list[dict]:
-    with get_connection(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, exam_type, subject, topic_name, weight
-            FROM topics
-            WHERE exam_type = ?
-            ORDER BY subject ASC, topic_name ASC;
-            """,
-            (exam_type,),
-        ).fetchall()
-
-    return [dict(row) for row in rows]
-
-
-def get_topic_by_id(
-    topic_id: str,
-    db_path: Path = DB_PATH,
-) -> dict | None:
-    with get_connection(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT id, exam_type, subject, topic_name, weight
-            FROM topics
-            WHERE id = ?;
-            """,
-            (topic_id,),
+        table_info = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='topics';"
         ).fetchone()
+        if not table_info:
+            return 0
 
-    return dict(row) if row is not None else None
-
-
-def update_topic_weight(
-    topic_id: str,
-    weight: float,
-    db_path: Path = DB_PATH,
-) -> bool:
-    if weight <= 0:
-        raise ValueError("Konu ağırlığı sıfırdan büyük olmalıdır.")
-
-    with get_connection(db_path) as conn:
-        cursor = conn.execute(
-            """
-            UPDATE topics
-            SET weight = ?
-            WHERE id = ?;
-            """,
-            (weight, topic_id),
+        existing_count = int(
+            conn.execute("SELECT COUNT(*) FROM topics;").fetchone()[0] or 0
         )
-        return cursor.rowcount > 0
+        if existing_count > 0:
+            return 0
+
+        json_file = Path(topics_json_path)
+        if not json_file.is_absolute():
+            json_file = Path(__file__).resolve().parents[2] / topics_json_path
+
+        if not json_file.exists():
+            return 0
+
+        raw_data = json.loads(json_file.read_text(encoding="utf-8"))
+        records = raw_data.get("topics", raw_data) if isinstance(raw_data, dict) else raw_data
+        if not isinstance(records, list) or not records:
+            return 0
+
+        cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(topics);").fetchall()
+        }
+
+        inserted = 0
+        for item in records:
+            if not isinstance(item, dict):
+                continue
+
+            topic_id = str(item.get("id") or item.get("topic_id") or item.get("code") or "").strip()
+            subject = str(item.get("subject") or item.get("ders") or "").strip()
+            topic_name = str(
+                item.get("topic_name") or item.get("name") or item.get("konu") or ""
+            ).strip()
+            exam_type = str(item.get("exam_type") or item.get("sinav_turu") or "TYT").strip().upper()
+            weight = float(item.get("weight") or item.get("agirlik") or 1.0)
+
+            if not topic_name:
+                continue
+
+            row_payload: dict[str, object] = {}
+            if "id" in cols and topic_id:
+                row_payload["id"] = topic_id
+            elif "topic_id" in cols and topic_id:
+                row_payload["topic_id"] = topic_id
+
+            if "subject" in cols:
+                row_payload["subject"] = subject
+            if "topic_name" in cols:
+                row_payload["topic_name"] = topic_name
+            elif "name" in cols:
+                row_payload["name"] = topic_name
+            if "exam_type" in cols:
+                row_payload["exam_type"] = exam_type
+            if "weight" in cols:
+                row_payload["weight"] = weight
+
+            if not row_payload:
+                continue
+
+            col_names = ", ".join(row_payload.keys())
+            placeholders = ", ".join(["?"] * len(row_payload))
+            conn.execute(
+                f"INSERT OR IGNORE INTO topics ({col_names}) VALUES ({placeholders});",
+                tuple(row_payload.values()),
+            )
+            inserted += 1
+
+        conn.commit()
+        return inserted
