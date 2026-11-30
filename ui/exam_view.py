@@ -27,8 +27,32 @@ from themes.theme import (
 
 EXAM_TYPES = ["TYT", "AYT", "BRANS", "TEST"]
 
-TYT_SUBJECTS = ["Türkçe", "Sosyal", "Matematik", "Fen"]
-AYT_SUBJECTS = ["AYT Matematik", "Fizik", "Kimya", "Biyoloji"]
+TYT_SUBJECTS = ["Türkçe", "TYT-Tarih", "TYT-Coğrafya", "TYT-Felsefe", "TYT-Din Kültürü", "TYT-Matematik", "TYT-Fizik", "TYT-Kimya", "TYT-Biyoloji"]
+AYT_SUBJECTS = ["AYT Matematik", "AYT-Fizik", "AYT-Kimya", "AYT-Biyoloji"]
+_SUBJECT_CANDIDATES: dict[str, list[str]] = {
+    "Türkçe": ["Türkçe", "TYT Türkçe", "TYT-Türkçe"],
+    "TYT-Tarih": ["Tarih", "TYT Tarih", "TYT-Tarih", "History"],
+    "TYT-Coğrafya": ["Coğrafya", "TYT Coğrafya", "TYT-Coğrafya", "Geography"],
+    "TYT-Felsefe": ["Felsefe", "TYT Felsefe", "TYT-Felsefe", "Philosopy"],
+    "TYT-Din Kültürü": ["Din Kültürü", "Din Kültürü ve Ahlak Bilgisi", "TYT Din", "Religion"],
+    "TYT-Matematik": ["Matematik", "TYT Matematik", "TYT-Matematik"],
+    "TYT-Fizik": ["Fizik", "TYT Fizik", "TYT-Fizik", "Physics"],
+    "TYT-Kimya": ["Kimya", "TYT Kimya", "TYT-Kimya", "Chemistry"],
+    "TYT-Biyoloji": ["Biyoloji", "TYT Biyoloji", "TYT-Biyoloji", "Biology"],
+    "AYT Matematik": ["AYT Matematik", "Mathematic", "AYT-Matematik"],
+    "AYT-Fizik": ["AYT Fizik", "Fizik", "AYT-Fizik", "Physics"],
+    "AYT-Kimya": ["AYT Kimya", "Kimya", "AYT-Kimya", "Chemistry"],
+    "AYT-Biyoloji": ["AYT Biyoloji", "Biyoloji", "AYT-Biyoloji", "Biology"],
+    "Sosyal": ["Sosyal", "Tarih", "Coğrafya", "Felsefe", "Din Kültürü"],
+    "Fen": ["Fen", "Fizik", "Kimya", "Biyoloji"],
+    "Matematik": ["Matematik", "TYT Matematik", "AYT Matematik"],
+    "Fizik": ["Fizik", "TYT Fizik", "AYT Fizik"],
+    "Kimya": ["Kimya", "TYT Kimya", "AYT Kimya"],
+    "Biyoloji": ["Biyoloji", "TYT Biyoloji", "AYT Biyoloji"],
+    "Edebiyat": ["Edebiyat", "Türk Dili ve Edebiyatı"],
+    "Tarih": ["Tarih", "TYT Tarih", "AYT Tarih"],
+    "Coğrafya": ["Coğrafya", "TYT Coğrafya", "AYT Coğrafya"],
+}
 PRACTICE_SUBJECTS = [
     "Türkçe",
     "Sosyal",
@@ -50,6 +74,21 @@ ERROR_REASONS = [
     "supheli_dogru",
 ]
 
+def _subject_search_candidates(subject: str) -> list[str]:
+  cleaned = (subject or "").strip()
+  if not cleaned:
+    return []
+  if cleaned in _SUBJECT_CANDIDATES:
+    return _SUBJECT_CANDIDATES[cleaned]
+
+  # "TYT-Tarih" veya "AYT-Biyoloji" gibi kalıpları otomatik parçala
+  candidates: list[str] = [cleaned]
+  for prefix in ("TYT-", "AYT-", "TYT ", "AYT "):
+    if cleaned.upper().startswith(prefix):
+      base = cleaned[len(prefix) :].strip()
+      if base and base not in candidates:
+        candidates.append(base)
+  return candidates
 
 class ExamView(ctk.CTkFrame):
     def __init__(self, master, app=None, **kwargs) -> None:
@@ -323,20 +362,42 @@ class ExamView(ctk.CTkFrame):
         q = self.topic_filter_entry.get()
         exam_filter = self._active_exam_type_filter()
 
-        topics = get_topics_by_subject(
-            subject=subj,
-            query_text=q,
-            db_path=DB_PATH,
-            exam_type=exam_filter,
-        )
+        merged_topics: list[tuple[str, str | None, str]] = []
+        seen_ids: set[str] = set()
+
+        for cand_subj in _subject_search_candidates(subj):
+            found = get_topics_by_subject(
+                subject=cand_subj,
+                query_text=q,
+                db_path=DB_PATH,
+                exam_type=exam_filter,
+            )
+            for topic_id, ex_type, label in found:
+                if topic_id not in seen_ids:
+                    seen_ids.add(topic_id)
+                    merged_topics.append((topic_id, ex_type, label))
+
+        # Eğer sınav filtresi yüzünden boş döndüyse sınav filtresiz tekrar dene
+        if not merged_topics and exam_filter:
+            for cand_subj in _subject_search_candidates(subj):
+                found = get_topics_by_subject(
+                    subject=cand_subj,
+                    query_text=q,
+                    db_path=DB_PATH,
+                    exam_type=None,
+                )
+                for topic_id, ex_type, label in found:
+                    if topic_id not in seen_ids:
+                        seen_ids.add(topic_id)
+                        merged_topics.append((topic_id, ex_type, label))
+
         labels: list[str] = []
-        for topic_id, _exam_type, label in topics:
+        for topic_id, _exam_type, label in merged_topics:
             self._topic_options_map[label] = topic_id
             labels.append(label)
 
         if not labels:
-            suffix = f" ({exam_filter})" if exam_filter else ""
-            labels = [f"[{subj}{suffix}] Konu bulunamadı"]
+            labels = [f"[{subj}] Konu bulunamadı"]
 
         self.topic_menu.configure(values=labels)
         self.topic_menu.set(labels[0])
