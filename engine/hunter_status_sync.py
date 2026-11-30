@@ -154,3 +154,32 @@ def add_xp_and_sync_status(delta_xp: float, db_path: Path = DB_PATH) -> dict:
 
     return sync_and_get_hunter_status(db_path=db_path)
 
+def apply_xp_delta(xp_amount: float, db_path: Path = DB_PATH) -> dict:
+  """
+    Görev, ders çalışma veya diğer kaynaklardan kazanılan XP'yi doğrudan
+    `hunter_status.total_xp` üzerine ekler, `level` ve `rank` sütunlarını günceller
+    ve güncel `hunter_status` kaydını döner.
+    """
+  delta = max(0.0, float(xp_amount or 0.0))
+  with get_connection(db_path) as conn:
+    _ensure_hunter_status_table(conn)
+    row = conn.execute(
+        "SELECT total_xp FROM hunter_status WHERE id = 1;"
+    ).fetchone()
+    current_xp = float(row[0] or 0.0) if row else 0.0
+    updated_xp = current_xp + delta
+
+    level, rank, _xp_in, _xp_next, _prog = compute_level_and_rank(updated_xp)
+    conn.execute(
+        """
+            UPDATE hunter_status
+            SET total_xp = ?,
+                level = ?,
+                rank = ?
+            WHERE id = 1;
+            """,
+        (int(round(updated_xp)), level, rank),
+    )
+    conn.commit()
+
+  return sync_and_get_hunter_status(db_path=db_path)

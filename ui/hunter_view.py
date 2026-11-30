@@ -13,7 +13,7 @@ from engine.hunter_rank_engine import (
     add_custom_study_log,
     evaluate_hunter_rank_view,
 )
-from engine.hunter_status_sync import sync_and_get_hunter_status
+from engine.hunter_status_sync import apply_xp_delta, sync_and_get_hunter_status
 from themes.theme import (
     ACCENT_BLUE,
     BORDER_DARK,
@@ -49,7 +49,7 @@ class HunterView(ctk.CTkFrame):
             lbl = getattr(self, attr_name, None)
             if lbl is not None:
                 lbl.configure(
-                    text=f"Toplam XP: {total_xp:.0f}  ({xp_in_level:.0f} / {xp_for_next:.0f} LV XP)"
+                    text=f"Toplam XP: {total_xp:.2f}  ({xp_in_level:.2f} / {xp_for_next:.0f} LV XP)"
                 )
 
         for attr_name in ("xp_bar", "level_progress_bar", "rank_progress_bar"):
@@ -58,7 +58,7 @@ class HunterView(ctk.CTkFrame):
                 bar.set(progress)
 
         self.rank_badge_lbl.configure(
-            text=f"Rank {rank} • Lv.{level} • XP: {total_xp:.0f}"
+            text=f"Rank {rank} • Lv.{level} • XP: {total_xp:.2f}"
         )
         return status
 
@@ -229,7 +229,7 @@ class HunterView(ctk.CTkFrame):
 
         self.minutes_entry = ctk.CTkEntry(
             form_row,
-            placeholder_text="Dk (ör. 30)",
+            placeholder_text="Dk (ör. 60)",
             width=85,
             height=34,
         )
@@ -245,7 +245,7 @@ class HunterView(ctk.CTkFrame):
 
         self.note_entry = ctk.CTkEntry(
             form_row,
-            placeholder_text="ör. 30 dk MAT konu çalıştım",
+            placeholder_text="ör. 60 dk MAT konu çalıştım",
             height=34,
         )
         self.note_entry.grid(row=0, column=2, sticky="ew")
@@ -281,21 +281,33 @@ class HunterView(ctk.CTkFrame):
         )
         self.study_history_box.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 14))
 
+    def _notify_related_views(self) -> None:
+        if self.app is not None and hasattr(self.app, "_frames"):
+            for key in ("dashboard", "quest"):
+                view = self.app._frames.get(key)
+                if view is not None and view is not self and hasattr(view, "refresh"):
+                    view.refresh()
+
     def _on_add_study(self) -> None:
-        raw_min = self.minutes_entry.get().strip()
+        raw_min = self.minutes_entry.get().strip().replace(",", ".")
         note_text = self.note_entry.get().strip()
 
         minutes_val = 0
-        if raw_min.isdigit():
-            minutes_val = int(raw_min)
-        else:
+        try:
+            parsed = float(raw_min) if raw_min else 0.0
+            if parsed > 0:
+                minutes_val = int(round(parsed))
+        except ValueError:
+            minutes_val = 0
+
+        if minutes_val <= 0:
             for token in note_text.replace(",", " ").split():
                 if token.isdigit():
                     minutes_val = int(token)
                     break
 
         if minutes_val <= 0:
-            minutes_val = 30
+            minutes_val = 60
 
         subj = self.subject_menu.get()
         final_note = note_text or f"{minutes_val} dk {subj} çalışıldı"
@@ -306,13 +318,20 @@ class HunterView(ctk.CTkFrame):
             note=final_note,
             db_path=DB_PATH,
         )
+        # add_custom_study_log içinde apply_xp_delta çağrılır; burada güncel durumu okuyoruz
         status = sync_and_get_hunter_status(db_path=DB_PATH)
+        if float(status.get("total_xp", 0.0)) == 0.0 and xp_added > 0:
+            status = apply_xp_delta(0.0, db_path=DB_PATH)
 
         self.minutes_entry.delete(0, "end")
         self.note_entry.delete(0, "end")
         self.study_feedback_lbl.configure(
-            text=f"Kaydedildi: +{xp_added:.0f} XP  |  Toplam: {status['total_xp']:.0f} XP (Rank {status['rank']})"
+            text=(
+                f"Kaydedildi ({minutes_val} dk): +{xp_added:.2f} XP  |  "
+                f"Toplam: {float(status['total_xp']):.2f} XP (Rank {status['rank']})"
+            )
         )
+        self._notify_related_views()
         self.refresh()
 
     def _on_add_custom_query(self) -> None:
@@ -385,7 +404,7 @@ class HunterView(ctk.CTkFrame):
 
         self.rank_label.configure(text=state.current_tier.title)
         self.rank_badge_lbl.configure(
-            text=f"Rank {status['rank']} • Lv.{status['level']} • XP: {status['total_xp']:.0f}"
+            text=f"Rank {status['rank']} • Lv.{status['level']} • XP: {float(status['total_xp']):.2f}"
         )
         self.progress_bar.set(state.bar_ratio)
 

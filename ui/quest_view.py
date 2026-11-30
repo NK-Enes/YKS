@@ -3,6 +3,7 @@ from datetime import date
 import customtkinter as ctk
 
 from config import DB_PATH
+from engine.hunter_status_sync import apply_xp_delta
 from engine.quest_engine import (
     advance_quest_progress,
     generate_daily_quests,
@@ -122,6 +123,13 @@ class QuestView(ctk.CTkFrame):
         )
         self._render_quests(quests)
 
+    def _notify_related_views(self) -> None:
+        if self.app is not None and hasattr(self.app, "_frames"):
+            for key in ("dashboard", "hunter"):
+                view = self.app._frames.get(key)
+                if view is not None and view is not self and hasattr(view, "refresh"):
+                    view.refresh()
+
     def _advance(self, quest_id: int, increment_by: int) -> None:
         if increment_by <= 0:
             return
@@ -134,8 +142,18 @@ class QuestView(ctk.CTkFrame):
         if xp_res:
             awarded = float(xp_res.get("awarded_xp") or 0.0)
             daily_tot = float(xp_res.get("daily_total") or 0.0)
+            status_after = None
+            if awarded > 0:
+                status_after = apply_xp_delta(awarded, db_path=DB_PATH)
+                self._notify_related_views()
+
+            total_xp_txt = (
+                f" | Toplam XP: {float(status_after['total_xp']):.0f} (Rank {status_after['rank']})"
+                if status_after is not None
+                else ""
+            )
             self.status_banner_lbl.configure(
-                text=f"Görev tamamlandı! +{awarded:.1f} XP (Günlük: {daily_tot:.1f}/10)",
+                text=f"Görev tamamlandı! +{awarded:.1f} XP (Günlük: {daily_tot:.1f}/10){total_xp_txt}",
                 text_color="#4ADE80" if awarded > 0 else "#FBBF24",
             )
         self.refresh()
@@ -185,7 +203,6 @@ class QuestView(ctk.CTkFrame):
             card.grid(row=idx, column=0, sticky="ew", padx=8, pady=6)
             card.grid_columnconfigure(0, weight=1)
 
-            # Üst Satır: Başlık + Devir Rozeti + Durum/XP
             top_row = ctk.CTkFrame(card, fg_color="transparent")
             top_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
             top_row.grid_columnconfigure(0, weight=1)
@@ -213,7 +230,6 @@ class QuestView(ctk.CTkFrame):
                 anchor="e",
             ).grid(row=0, column=1, padx=(12, 0))
 
-            # Orta Satır: İlerleme barı + sayısal ilerleme + aksiyon butonları
             mid_row = ctk.CTkFrame(card, fg_color="transparent")
             mid_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 12))
             mid_row.grid_columnconfigure(0, weight=1)
