@@ -1,4 +1,5 @@
 # Dosya: engine/hunter_rank_engine.py
+from engine.hunter_status_sync import sync_and_get_hunter_status
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -120,6 +121,19 @@ def _get_latest_tyt_and_ayt_nets(db_path: Path = DB_PATH) -> tuple[float, float]
   )
   return round(tyt_net, 2), round(ayt_net, 2)
 
+def _get_synced_xp_and_rank(db_path: Path) -> tuple[float, str | None, list[str]]:
+  """
+    `hunter_status` tablosundaki güncel XP ve rank değerini döner;
+    ayrıca çalışma/görev geçmiş satırlarını `_get_quest_and_study_xp` üzerinden alır.
+    """
+  _fallback_xp, recent_logs = _get_quest_and_study_xp(db_path=db_path)
+  try:
+    status = sync_and_get_hunter_status(db_path=db_path)
+    db_xp = float(status.get("total_xp", _fallback_xp))
+    db_rank = str(status.get("rank") or "").strip().upper() or None
+    return db_xp, db_rank, recent_logs
+  except Exception:
+    return _fallback_xp, None, recent_logs
 
 def _get_quest_and_study_xp(
     db_path: Path = DB_PATH,
@@ -172,7 +186,7 @@ def _get_quest_and_study_xp(
 
 
 def evaluate_hunter_rank_view(db_path: Path = DB_PATH) -> HunterRankViewState:
-  total_xp, recent_logs = _get_quest_and_study_xp(db_path=db_path)
+  total_xp, db_rank, recent_logs = _get_synced_xp_and_rank(db_path=db_path)
   current_tyt_net, current_ayt_net = _get_latest_tyt_and_ayt_nets(db_path=db_path)
 
   current_idx = 0
@@ -187,6 +201,19 @@ def evaluate_hunter_rank_view(db_path: Path = DB_PATH) -> HunterRankViewState:
       current_idx = idx
     else:
       break
+
+  # DB'deki hunter_status.rank değeri geçerli bir kademeyle eşleşiyorsa onu baz al
+  if db_rank:
+    for idx, tier in enumerate(HUNTER_TIERS):
+      tier_code = (
+          str(getattr(tier, "rank", "") or getattr(tier, "code", "") or "")
+          .strip()
+          .upper()
+      )
+      tier_title = str(getattr(tier, "title", "") or "").strip().upper()
+      if tier_code == db_rank or tier_title.endswith(f" {db_rank}"):
+        current_idx = idx
+        break
 
   current_tier = HUNTER_TIERS[current_idx]
   next_tier = (
