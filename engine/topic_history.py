@@ -32,6 +32,7 @@ _SUBJECT_TR_MAP: dict[str, str] = {
     "edebiyat": "Edebiyat",
     "geometry": "Geometri",
     "geometri": "Geometri",
+    "religion": "Din Kültürü",
 }
 
 

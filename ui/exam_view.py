@@ -54,17 +54,19 @@ _SUBJECT_CANDIDATES: dict[str, list[str]] = {
     "Coğrafya": ["Coğrafya", "TYT Coğrafya", "AYT Coğrafya"],
 }
 PRACTICE_SUBJECTS = [
-    "Türkçe",
-    "Sosyal",
-    "Matematik",
-    "Fen",
+    "TYT-Türkçe",
+    "TYT-Tarih",
+    "TYT-Coğrafya",
+    "TYT-Felsefe",
+    "TYT-Din Kültürü",
+    "TYT-Matematik",
+    "TYT-Fizik",
+    "TYT-Kimya",
+    "TYT-Biyoloji",
     "AYT Matematik",
-    "Fizik",
-    "Kimya",
-    "Biyoloji",
-    "Edebiyat",
-    "Tarih",
-    "Coğrafya",
+    "AYT-Fizik",
+    "AYT-Kimya",
+    "AYT-Biyoloji",
 ]
 
 ERROR_REASONS = [
@@ -128,6 +130,12 @@ class ExamView(ctk.CTkFrame):
         active_mode = getattr(self, "_active_session_mode", None) or self.type_menu.get()
         if active_mode in ("TYT", "AYT"):
             return active_mode
+
+        subj = (self.subject_menu.get() or "").strip().upper()
+        if subj.startswith("AYT"):
+            return "AYT"
+        if subj.startswith("TYT"):
+            return "TYT"
         return None
 
     def _build_stage1_left(self) -> None:
@@ -167,7 +175,7 @@ class ExamView(ctk.CTkFrame):
             command=lambda _v: self._on_type_or_subject_changed(),
         )
         self.subject_menu.grid(row=2, column=1, sticky="ew", padx=14, pady=3)
-        self.subject_menu.set("Türkçe")
+        self.subject_menu.set("TYT-Türkçe")
 
         ctk.CTkLabel(left, text="Başlık:", text_color=TEXT_SECONDARY).grid(
             row=3, column=0, sticky="w", padx=14, pady=3
