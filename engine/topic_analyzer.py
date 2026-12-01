@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from pathlib import Path
-
 from config import DB_PATH, REASON_MULTIPLIERS
 from db.database import get_connection
 
@@ -40,6 +39,65 @@ def calculate_exam_mistake_score(
     return round(base_score * avg_multiplier, 4)
 
 
+def _get_practice_topic_scores(
+    conn,
+    valid_topic_keys: dict[str, str],
+) -> dict[str, float]:
+    """
+    `practice_mistakes` tablosundaki TEST / BRANŞ kayıtlarından konu bazında
+    hata puanı üretir ve `topics.id` anahtarına eşler.
+    """
+    scores_by_tid: dict[str, float] = {}
+
+    tbl = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='practice_mistakes';"
+    ).fetchone()
+    if not tbl or not valid_topic_keys:
+        return scores_by_tid
+
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(practice_mistakes);").fetchall()}
+    if "topic_id" not in cols or "outcome_type" not in cols:
+        return scores_by_tid
+
+    reason_expr = "COALESCE(reason, '')" if "reason" in cols else "''"
+    rows = conn.execute(
+        f"""
+        SELECT
+            topic_id,
+            UPPER(TRIM(COALESCE(outcome_type, ''))) AS outcome,
+            {reason_expr} AS reason
+        FROM practice_mistakes
+        WHERE TRIM(COALESCE(topic_id, '')) != '';
+        """
+    ).fetchall()
+
+    for row in rows:
+        raw_tid = str(row["topic_id"] or "").strip()
+        matched_tid = valid_topic_keys.get(raw_tid) or valid_topic_keys.get(raw_tid.lower())
+        if not matched_tid:
+            continue
+
+        outcome = str(row["outcome"] or "").strip().upper()
+        w_cnt = 1 if outcome == "YANLIS" else 0
+        b_cnt = 1 if outcome == "BOS" else 0
+        s_cnt = 1 if outcome in ("SUPHELI_DOGRU", "SUPHELI", "SUSPECT") else 0
+        if (w_cnt + b_cnt + s_cnt) == 0:
+            continue
+
+        reasons = [r.strip() for r in str(row["reason"] or "").split(",") if r.strip()]
+        item_score = calculate_exam_mistake_score(
+            wrong_count=w_cnt,
+            blank_count=b_cnt,
+            suspect_correct_count=s_cnt,
+            reasons=reasons,
+        )
+        scores_by_tid[matched_tid] = round(
+            scores_by_tid.get(matched_tid, 0.0) + item_score, 4
+        )
+
+    return scores_by_tid
+
+
 def classify_topic(
     avg5: float,
     avg10: float,
@@ -48,16 +106,15 @@ def classify_topic(
 ) -> str:
     """
     Avg5 ve Avg10 değerlerine göre konuyu sınıflandırır:
-    - Active Weakness: Son 5 denemede yüksek hata, önceki 10'luk pencerede düşük/orta.
-    - Improving Topic: Avg10 yüksek ama Avg5 belirgin şekilde azalmış.
-    - Persistent Weakness: Hem Avg5 hem Avg10 yüksek.
-    - Stable Topic: Düşük/stabil hata seviyesi.
+- Active Weakness: Son 5 denemede yüksek hata, önceki 10'luk pencerede düşük/orta.
+- Improving Topic: Avg10 yüksek ama Avg5 belirgin şekilde azalmış.
+- Persistent Weakness: Hem Avg5 hem Avg10 yüksek.
+- Stable Topic: Düşük/stabil hata seviyesi.
     """
     high_avg5 = avg5 >= weak_threshold
     high_avg10 = avg10 >= weak_threshold
 
     if high_avg5 and high_avg10:
-        # Avg5, Avg10'a göre anlamlı oranda düştüyse iyileşme eğilimindedir
         if avg10 > 0 and avg5 <= avg10 * improving_drop_ratio:
             return "Improving Topic"
         return "Persistent Weakness"
@@ -77,14 +134,14 @@ def analyze_topics_for_exam_type(
     weak_threshold: float = 0.6,
 ) -> list[TopicAnalysisResult]:
     """
-    Belirtilen sınav türü ('TYT' veya 'AYT') için son 10 denemeye göre
-    tüm konuların Avg5, Avg10, priority_score ve classification değerlerini döndürür.
+    Belirtilen sınav türü ('TYT' veya 'AYT') için son 10 deneme ve
+    `practice_mistakes` (TEST / BRANŞ) kayıtlarına göre tüm konuların
+    Avg5, Avg10, priority_score ve classification değerlerini döndürür.
     """
     if exam_type not in ("TYT", "AYT"):
         raise ValueError(f"Geçersiz sınav türü: {exam_type}")
 
     with get_connection(db_path) as conn:
-        # En yeni 10 denemeyi al (id/tarih sırasına göre en güncel ilk sırada)
         recent_exams = conn.execute(
             """
             SELECT id
@@ -100,14 +157,42 @@ def analyze_topics_for_exam_type(
         top5_ids = set(exam_ids[:5])
         top10_ids = set(exam_ids[:10])
 
-        topics = conn.execute(
-            """
-            SELECT id, exam_type, subject, topic_name, weight
-            FROM topics
-            WHERE exam_type = ?;
-            """,
-            (exam_type,),
-        ).fetchall()
+        topic_cols = {r[1] for r in conn.execute("PRAGMA table_info(topics);").fetchall()}
+        has_topic_code = "topic_code" in topic_cols
+
+        if has_topic_code:
+            topics = conn.execute(
+                """
+                SELECT id, topic_code, exam_type, subject, topic_name, weight
+                FROM topics
+                WHERE exam_type = ?;
+                """,
+                (exam_type,),
+            ).fetchall()
+        else:
+            topics = conn.execute(
+                """
+                SELECT id, NULL AS topic_code, exam_type, subject, topic_name, weight
+                FROM topics
+                WHERE exam_type = ?;
+                """,
+                (exam_type,),
+            ).fetchall()
+
+        valid_topic_keys: dict[str, str] = {}
+        for t in topics:
+            tid_str = str(t["id"]).strip()
+            valid_topic_keys[tid_str] = tid_str
+            valid_topic_keys[tid_str.lower()] = tid_str
+            if has_topic_code and t["topic_code"]:
+                tcode_str = str(t["topic_code"]).strip()
+                valid_topic_keys[tcode_str] = tid_str
+                valid_topic_keys[tcode_str.lower()] = tid_str
+
+        practice_scores_by_tid = _get_practice_topic_scores(
+            conn=conn,
+            valid_topic_keys=valid_topic_keys,
+        )
 
         # exam_id -> topic_id -> puan sözlüğü
         scores_by_exam_topic: dict[int, dict[str, float]] = {}
@@ -149,9 +234,16 @@ def analyze_topics_for_exam_type(
     for topic in topics:
         tid = str(topic["id"])
         weight = float(topic["weight"])
+        practice_extra = float(practice_scores_by_tid.get(tid, 0.0))
 
-        sum_5 = sum(scores_by_exam_topic.get(eid, {}).get(tid, 0.0) for eid in top5_ids)
-        sum_10 = sum(scores_by_exam_topic.get(eid, {}).get(tid, 0.0) for eid in top10_ids)
+        sum_5 = (
+            sum(scores_by_exam_topic.get(eid, {}).get(tid, 0.0) for eid in top5_ids)
+            + practice_extra
+        )
+        sum_10 = (
+            sum(scores_by_exam_topic.get(eid, {}).get(tid, 0.0) for eid in top10_ids)
+            + practice_extra
+        )
 
         # SPEC 5.1: AvgN = Sum(ExamScore) / N (pencere boyutu 5 ve 10)
         avg5 = round(sum_5 / 5.0, 4)
