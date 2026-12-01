@@ -30,10 +30,10 @@ EXAM_TYPES = ["TYT", "AYT", "BRANS", "TEST"]
 TYT_SUBJECTS = ["Türkçe", "TYT-Tarih", "TYT-Coğrafya", "TYT-Felsefe", "TYT-Din Kültürü", "TYT-Matematik", "TYT-Fizik", "TYT-Kimya", "TYT-Biyoloji"]
 AYT_SUBJECTS = ["AYT Matematik", "AYT-Fizik", "AYT-Kimya", "AYT-Biyoloji"]
 _SUBJECT_CANDIDATES: dict[str, list[str]] = {
-    "Türkçe": ["Türkçe", "TYT Türkçe", "TYT-Türkçe"],
+    "TYT-Türkçe": ["Türkçe", "TYT Türkçe", "TYT-Türkçe"],
     "TYT-Tarih": ["Tarih", "TYT Tarih", "TYT-Tarih", "History"],
     "TYT-Coğrafya": ["Coğrafya", "TYT Coğrafya", "TYT-Coğrafya", "Geography"],
-    "TYT-Felsefe": ["Felsefe", "TYT Felsefe", "TYT-Felsefe", "Philosopy"],
+    "TYT-Felsefe": ["Felsefe", "TYT Felsefe", "TYT-Felsefe", "Philosophy"],
     "TYT-Din Kültürü": ["Din Kültürü", "Din Kültürü ve Ahlak Bilgisi", "TYT Din", "Religion"],
     "TYT-Matematik": ["Matematik", "TYT Matematik", "TYT-Matematik"],
     "TYT-Fizik": ["Fizik", "TYT Fizik", "TYT-Fizik", "Physics"],

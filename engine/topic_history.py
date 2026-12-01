@@ -27,7 +27,7 @@ _SUBJECT_TR_MAP: dict[str, str] = {
     "history": "Tarih",
     "tarih": "Tarih",
     "philosophy": "Felsefe",
-    "felsefe": "Felsefe",
+    "felsefe": "Philosophy",
     "literature": "Edebiyat",
     "edebiyat": "Edebiyat",
     "geometry": "Geometri",
