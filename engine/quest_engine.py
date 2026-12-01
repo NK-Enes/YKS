@@ -7,6 +7,7 @@ from db.database import get_connection
 from db.repositories.quest_repository import create_quest, get_quests_by_date
 from engine.hunter_xp_engine import DAILY_XP_CAP, get_daily_awarded_xp, record_xp_event
 from engine.topic_analyzer import analyze_topics_for_exam_type
+from engine.topic_history import format_tr_subject
 
 _EXAM_NET_COLUMNS: dict[str, str] = {
     "Türkçe": "net_turkce",
@@ -17,13 +18,68 @@ _EXAM_NET_COLUMNS: dict[str, str] = {
     "Fizik": "net_ayt_fen",
 }
 
+_SUBJECT_ROOT_ALIASES: dict[str, set[str]] = {
+    "türkçe": {"türkçe", "turkce", "turkish"},
+    "matematik": {
+        "matematik",
+        "math",
+        "mathematics",
+        "ayt matematik",
+        "tyt-matematik",
+        "ayt-matematik",
+    },
+    "fizik": {"fizik", "physics", "tyt-fizik", "ayt-fizik"},
+    "kimya": {"kimya", "chemistry", "chemisrty", "tyt-kimya", "ayt-kimya"},
+    "biyoloji": {"biyoloji", "biology", "tyt-biyoloji", "ayt-biyoloji"},
+    "tarih": {"tarih", "history", "tyt-tarih", "ayt-tarih"},
+    "coğrafya": {
+        "coğrafya",
+        "cografya",
+        "geography",
+        "tyt-coğrafya",
+        "ayt-coğrafya",
+    },
+    "felsefe": {"felsefe", "philosophy", "tyt-felsefe"},
+    "din kültürü": {"din kültürü", "din", "religion", "tyt-din kültürü"},
+    "edebiyat": {"edebiyat", "literature", "ayt-edebiyat"},
+}
+
 
 def _previous_date_str(iso_date: str) -> str:
     parsed = date.fromisoformat(iso_date)
     return (parsed - timedelta(days=1)).isoformat()
 
 
-def _get_weakest_subjects_from_last_5_exams(db_path: Path = DB_PATH) -> list[tuple[str, float]]:
+def _subject_matches(candidate_subject: str | None, target_subject: str | None) -> bool:
+    cand_raw = (candidate_subject or "").strip().lower()
+    targ_raw = (target_subject or "").strip().lower()
+    if not cand_raw or not targ_raw:
+        return False
+    if cand_raw == targ_raw:
+        return True
+
+    cand_tr = format_tr_subject(candidate_subject).strip().lower()
+    targ_tr = format_tr_subject(target_subject).strip().lower()
+    if cand_tr == targ_tr:
+        return True
+
+    cand_base = cand_tr.removeprefix("tyt-").removeprefix("ayt-").strip()
+    targ_base = targ_tr.removeprefix("tyt-").removeprefix("ayt-").strip()
+    if cand_base and cand_base == targ_base:
+        return True
+
+    for aliases in _SUBJECT_ROOT_ALIASES.values():
+        if (cand_raw in aliases or cand_base in aliases) and (
+            targ_raw in aliases or targ_base in aliases
+        ):
+            return True
+
+    return False
+
+
+def _get_weakest_subjects_from_last_5_exams(
+    db_path: Path = DB_PATH,
+) -> list[tuple[str, float]]:
     """
     Son 5 denemedeki ders net ortalamalarını hesaplar ve en düşük netli dersleri
     (ders_adi, ortalama_net) şeklinde artan sırada döndürür.
@@ -62,36 +118,44 @@ def _get_weakest_subjects_from_last_5_exams(db_path: Path = DB_PATH) -> list[tup
         vals = [float(r[col]) for r in rows if r[col] is not None]
         if vals:
             avg_net = round(sum(vals) / len(vals), 2)
-            averages.append((subj, avg_net))
+            averages.append((format_tr_subject(subj), avg_net))
 
     averages.sort(key=lambda item: (item[1], item[0]))
     return averages
 
 
-def _pick_weak_topic_for_subject(subject: str, db_path: Path = DB_PATH):
-    """
-    Verilen ders için öncelik puanı en yüksek (en eksik) konuyu seçer.
-    Önce TYT/AYT analiz listesindeki en zayıf konuya, yoksa genel zayıf konulara bakar.
-    """
-    subj_lower = subject.strip().lower()
+def _pick_weak_topic_for_subject(
+    subject: str,
+    exclude_topic_ids: set[str] | None = None,
+    db_path: Path = DB_PATH,
+):
+    excluded = exclude_topic_ids or set()
     all_candidates = (
         analyze_topics_for_exam_type("TYT", db_path=db_path)
         + analyze_topics_for_exam_type("AYT", db_path=db_path)
     )
 
     same_subject = [
-        item for item in all_candidates
-        if (item.subject or "").strip().lower() == subj_lower
+        item for item in all_candidates if _subject_matches(item.subject, subject)
     ]
-    same_subject.sort(key=lambda item: (-item.priority_score, item.avg5, item.topic_id))
-    if same_subject:
-        return same_subject[0]
-
-    ranked_any = sorted(
-        all_candidates,
-        key=lambda item: (-item.priority_score, item.avg5, item.topic_id),
+    same_subject.sort(
+        key=lambda item: (-item.priority_score, -item.avg5, item.topic_id)
     )
-    return ranked_any[0] if ranked_any else None
+
+    for item in same_subject:
+        if str(item.topic_id) not in excluded:
+            return item
+    return None
+
+
+def _pick_next_unseen_topic(
+    ranked_topics: list,
+    exclude_topic_ids: set[str],
+):
+    for item in ranked_topics:
+        if str(item.topic_id) not in exclude_topic_ids:
+            return item
+    return ranked_topics[0] if ranked_topics else None
 
 
 def carry_over_unfinished_quests(
@@ -186,6 +250,39 @@ def carry_over_unfinished_quests(
     return created_ids
 
 
+def _format_topic_label(topic) -> str:
+    tr_subj = format_tr_subject(topic.subject, topic.exam_type)
+    return f"[{tr_subj} | Son 5 Hata Ort: {float(topic.avg5):.2f}] {topic.topic_name}"
+
+
+def _create_quest_if_unique(
+    seen_signatures: set[tuple[str, str, int]],
+    *,
+    quest_date: str,
+    title: str,
+    related_topic_id: str | None,
+    target_count: int,
+    unit: str,
+    xp_reward: int,
+    is_carryover: int,
+    db_path: Path,
+) -> None:
+    sig = (title.strip(), unit.strip(), int(target_count))
+    if sig in seen_signatures:
+        return
+    create_quest(
+        quest_date=quest_date,
+        title=title,
+        related_topic_id=related_topic_id,
+        target_count=target_count,
+        unit=unit,
+        xp_reward=xp_reward,
+        is_carryover=is_carryover,
+        db_path=db_path,
+    )
+    seen_signatures.add(sig)
+
+
 def generate_daily_quests(
     quest_date: str | None = None,
     daily_question_goal: int = 40,
@@ -194,9 +291,9 @@ def generate_daily_quests(
 ) -> list[dict]:
     """
     Kullanıcının durumuna göre hedef odaklı günlük görevler üretir:
-    - Son 5 denemede net ortalaması diğer derslere göre en düşük olan dersten öncelikli görev verir.
-    - İlgili ders ve eksik konu üzerinden soru/çalışma hedefleri oluşturur (her görev 1 XP).
-    - force_regenerate=True ise o günün tamamlanmamış görevlerini yenileyerek güncel zayıf
+- Son 5 denemede net ortalaması diğer derslere göre en düşük olan dersten öncelikli görev verir.
+- İlgili ders ve kendi eksik konusu üzerinden soru/çalışma hedefleri oluşturur (her görev 1 XP).
+- force_regenerate=True ise o günün tamamlanmamış görevlerini yenileyerek güncel zayıf
       ders ve konulara göre yeniden oluşturur.
     """
     if daily_question_goal <= 0:
@@ -221,75 +318,97 @@ def generate_daily_quests(
     if existing and not force_regenerate:
         return existing
 
-    weak_subjects = _get_weakest_subjects_from_last_5_exams(db_path=db_path)
-
-    # 1. Görev: Son 5 denemede en düşük net ortalamaya sahip ders + eksik konu
-    if weak_subjects:
-        lowest_subj, lowest_avg = weak_subjects[0]
-        lowest_topic = _pick_weak_topic_for_subject(lowest_subj, db_path=db_path)
-        q_target = max(15, int(round(daily_question_goal * 0.6)))
-        topic_label = lowest_topic.topic_name if lowest_topic else "Eksik Konu Soru Kampı"
-        topic_id = lowest_topic.topic_id if lowest_topic else None
-
-        create_quest(
-            quest_date=target_day,
-            title=f"[{lowest_subj} | Son 5 Ort: {lowest_avg:.2f}] {topic_label} ({q_target} soru)",
-            related_topic_id=topic_id,
-            target_count=q_target,
-            unit="question",
-            xp_reward=1,
-            is_carryover=0,
-            db_path=db_path,
+    seen_signatures: set[tuple[str, str, int]] = {
+        (
+            str(q.get("title") or "").strip(),
+            str(q.get("unit") or "").strip(),
+            int(q.get("target_count") or 0),
         )
+        for q in existing
+    }
+    used_topic_ids: set[str] = set()
 
-    # 2. Görev: İkinci en zayıf ders veya en yüksek öncelikli eksik konu
+    weak_subjects = _get_weakest_subjects_from_last_5_exams(db_path=db_path)
     tyt_ranked = analyze_topics_for_exam_type("TYT", db_path=db_path)
     ayt_ranked = analyze_topics_for_exam_type("AYT", db_path=db_path)
     all_ranked = sorted(
         tyt_ranked + ayt_ranked,
-        key=lambda item: (-item.priority_score, item.avg5, item.topic_id),
+        key=lambda item: (-item.priority_score, -item.avg5, item.topic_id),
     )
 
+    first_q_target = max(15, int(round(daily_question_goal * 0.6)))
+    second_q_target = max(10, daily_question_goal - first_q_target)
+
+    # 1. Görev: En düşük net ortalamaya sahip dersin kendi eksik konusu
+    first_topic = None
+    if weak_subjects:
+        lowest_subj, _lowest_avg = weak_subjects[0]
+        first_topic = _pick_weak_topic_for_subject(
+            lowest_subj,
+            exclude_topic_ids=used_topic_ids,
+            db_path=db_path,
+        )
+    if first_topic is None:
+        first_topic = _pick_next_unseen_topic(all_ranked, used_topic_ids)
+
+    if first_topic is not None:
+        used_topic_ids.add(str(first_topic.topic_id))
+        _create_quest_if_unique(
+            seen_signatures,
+            quest_date=target_day,
+            title=f"{_format_topic_label(first_topic)} ({first_q_target} soru)",
+            related_topic_id=first_topic.topic_id,
+            target_count=first_q_target,
+            unit="question",
+            xp_reward=1,
+            is_carryover=0,
+            db_path=db_path,
+        )
+
+    # 2. Görev: İkinci en zayıf dersin kendi eksik konusu veya sıradaki farklı konu
+    second_topic = None
     if len(weak_subjects) > 1:
-        second_subj, second_avg = weak_subjects[1]
-        second_topic = _pick_weak_topic_for_subject(second_subj, db_path=db_path)
-        rem_q = max(10, daily_question_goal - max(15, int(round(daily_question_goal * 0.6))))
-        second_topic_name = second_topic.topic_name if second_topic else "Konu Pekiştirme"
-        second_topic_id = second_topic.topic_id if second_topic else None
-
-        create_quest(
-            quest_date=target_day,
-            title=f"[{second_subj} | Son 5 Ort: {second_avg:.2f}] {second_topic_name} ({rem_q} soru)",
-            related_topic_id=second_topic_id,
-            target_count=rem_q,
-            unit="question",
-            xp_reward=1,
-            is_carryover=0,
+        second_subj, _second_avg = weak_subjects[1]
+        second_topic = _pick_weak_topic_for_subject(
+            second_subj,
+            exclude_topic_ids=used_topic_ids,
             db_path=db_path,
         )
-    elif all_ranked:
-        top_weak = all_ranked[0]
-        create_quest(
+    if second_topic is None:
+        second_topic = _pick_next_unseen_topic(all_ranked, used_topic_ids)
+
+    if second_topic is not None:
+        used_topic_ids.add(str(second_topic.topic_id))
+        _create_quest_if_unique(
+            seen_signatures,
             quest_date=target_day,
-            title=f"[{top_weak.subject}] {top_weak.topic_name} ({daily_question_goal} soru)",
-            related_topic_id=top_weak.topic_id,
-            target_count=daily_question_goal,
+            title=f"{_format_topic_label(second_topic)} ({second_q_target} soru)",
+            related_topic_id=second_topic.topic_id,
+            target_count=second_q_target,
             unit="question",
             xp_reward=1,
             is_carryover=0,
             db_path=db_path,
         )
 
-    # 3. Görev: En zayıf dersin eksik konusu üzerinden odak konu tekrarı (dakika)
-    focus_topic = (
-        _pick_weak_topic_for_subject(weak_subjects[0][0], db_path=db_path)
-        if weak_subjects
-        else (all_ranked[0] if all_ranked else None)
-    )
-    if focus_topic:
-        create_quest(
+    # 3. Görev: Odak konu tekrarı (dakika) — mümkün olduğunca farklı bir konu
+    focus_topic = None
+    if weak_subjects:
+        focus_topic = _pick_weak_topic_for_subject(
+            weak_subjects[0][0],
+            exclude_topic_ids=used_topic_ids,
+            db_path=db_path,
+        )
+    if focus_topic is None:
+        focus_topic = _pick_next_unseen_topic(all_ranked, used_topic_ids)
+
+    if focus_topic is not None:
+        used_topic_ids.add(str(focus_topic.topic_id))
+        tr_focus_subj = format_tr_subject(focus_topic.subject, focus_topic.exam_type)
+        _create_quest_if_unique(
+            seen_signatures,
             quest_date=target_day,
-            title=f"[{focus_topic.subject}] {focus_topic.topic_name} — Konu Tekrarı (25 dk)",
+            title=f"[{tr_focus_subj}] {focus_topic.topic_name} — Konu Tekrarı (25 dk)",
             related_topic_id=focus_topic.topic_id,
             target_count=25,
             unit="minute",
